@@ -71,9 +71,11 @@ pub(crate) struct State {
     /// Plain Luau documents the editor holds open, by real URI: their
     /// text keeps the mirror copy current.
     pub(crate) plain: HashMap<String, String>,
-    /// The mirror URI of the runtime module; its diagnostics stay inside.
+    /// The mirror URI of the runtime folder, with its last `/`. The
+    /// diagnostics of a module under it stay inside.
     pub(crate) runtime_uri: Option<String>,
-    /// The places the runtime was written to, one per project input.
+    /// Each file of each runtime the server wrote, one runtime per
+    /// project input.
     pub(crate) runtimes: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
     /// The child's settings, answered on `workspace/configuration`.
     pub(crate) settings: Value,

@@ -35,6 +35,10 @@ the site commits, so a Pages build needs neither Rust nor emscripten.
   keywords) and says whether the analyzer's list belongs beside them.
 - `hover` answers a keyword, an operator, or a declaration of the file;
   `fold` reads an analyzer type the way the source does.
+- `runtime` gives the runtime as one chunk, for `alloy_run`.
+  `runtime_modules` gives it as a JSON list of `[name, text]`, one
+  entry per module, for the analyzer: the page passes each one to
+  `alloy_set_module`. The main module is `alloy`.
 - The C++ side: `alloy_init(definitions)`, `alloy_set_module(name,
   source)`, `alloy_check()`, `alloy_autocomplete(line, col)`,
   `alloy_hover(line, col)`, and `alloy_run(runtime, source)`, each

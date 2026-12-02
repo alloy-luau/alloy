@@ -12,7 +12,7 @@
 //! the instance tree with the source paths, under the name Rojo and
 //! luau-lsp read, which the language server maps onto its mirror. A `require("@alias/x")` in the ship artifact
 //! becomes an instance path, because Roblox reads no `.luaurc`. And
-//! `alloy.luau` lands at the runtime's place. The mount table also
+//! the runtime folder lands at the runtime's place. The mount table also
 //! writes `default.project.json`; a root with a project file keeps the
 //! one it wrote.
 
@@ -42,9 +42,9 @@ pub fn segments(mount: &str) -> Option<Vec<String>> {
 }
 
 /// Where the runtime lands when `[project] runtime` names no place:
-/// where a node already mounts `out/alloy.luau`, else inside the node
-/// that mounts the output folder, or the input folder, which the build
-/// project points at the output. That folder carries the file, and a
+/// where a node already mounts `out/alloy`, else inside the node that
+/// mounts the output folder, or the input folder, which the build
+/// project points at the output. That folder carries the runtime, and a
 /// node of its own would put a second copy beside it. Else the default
 /// place.
 fn runtime_place(mounts: &[Mounted], input: &Path, out: &Path) -> Vec<String> {
@@ -55,7 +55,7 @@ fn runtime_place(mounts: &[Mounted], input: &Path, out: &Path) -> Vec<String> {
             .map(|m| m.place.clone())
     };
 
-    at(&out.join("alloy.luau"))
+    at(&out.join(crate::runtime::DIR))
         .or_else(|| {
             at(out).or_else(|| at(input)).map(|mut place| {
                 place.push("alloy".to_string());
@@ -64,6 +64,63 @@ fn runtime_place(mounts: &[Mounted], input: &Path, out: &Path) -> Vec<String> {
         })
         .or_else(|| segments(crate::config::DEFAULT_RUNTIME))
         .unwrap_or_default()
+}
+
+/// The mounts with the runtime named as the build writes it. A project
+/// from before the runtime was a folder mounts `out/alloy.luau`, and
+/// the build writes `out/alloy`, a folder that Luau and Rojo read as
+/// one module.
+fn runtime_as_folder(mut mounts: Vec<Mounted>, out: &Path) -> Vec<Mounted> {
+    for m in &mut mounts {
+        if m.disk == out.join(crate::runtime::LEGACY_FILE) {
+            m.disk = out.join(crate::runtime::DIR);
+        }
+    }
+
+    mounts
+}
+
+/// The sourcemap node of the runtime under the output root `out`: the
+/// main module, and each module under it. The node comes from the list
+/// of the modules, so it is whole before the build writes a file.
+pub(crate) fn runtime_node(name: &str, out: &Path) -> Map<String, Value> {
+    let dir = out.join(crate::runtime::DIR);
+    let shown = |rel: &str| dir.join(rel).to_string_lossy().replace('\\', "/");
+    let mut folders: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut main = node(name, "ModuleScript", None);
+
+    for (rel, _) in crate::runtime::FILES {
+        let Some((folder, file)) = rel.split_once('/') else {
+            main = node(name, "ModuleScript", Some(shown(rel)));
+
+            continue;
+        };
+        let mut module = node(
+            file.strip_suffix(".luau").unwrap_or(file),
+            "ModuleScript",
+            Some(shown(rel)),
+        );
+        module.insert("children".into(), json!([]));
+
+        match folders.iter_mut().find(|(f, _)| f == folder) {
+            Some((_, list)) => list.push(Value::Object(module)),
+
+            None => folders.push((folder.to_string(), vec![Value::Object(module)])),
+        }
+    }
+
+    let children: Vec<Value> = folders
+        .into_iter()
+        .map(|(folder, list)| {
+            let mut n = node(&folder, "Folder", None);
+            n.insert("children".into(), Value::Array(list));
+
+            Value::Object(n)
+        })
+        .collect();
+    main.insert("children".into(), Value::Array(children));
+
+    main
 }
 
 /// Whether a folder of `disks` already carries the runtime at
@@ -86,7 +143,7 @@ pub struct Tree {
     /// Each folder or file on disk, relative to the root, with the
     /// instance path it lands at.
     pub mounts: Vec<Mounted>,
-    /// Where `alloy.luau` lands, as instance names. Empty when the
+    /// Where the runtime lands, as instance names. Empty when the
     /// project names no place for it.
     pub runtime: Vec<String>,
     /// Alias to the folder it names, relative to the root: the Luau
@@ -144,6 +201,7 @@ impl Tree {
                     })
                 })
                 .collect();
+            let mounts = runtime_as_folder(mounts, &out);
             let runtime = match &config.project.runtime {
                 Some(r) => segments(r).unwrap_or_default(),
 
@@ -163,10 +221,13 @@ impl Tree {
         }
 
         let project = crate::rojo::load(root, config.project.file.as_deref());
-        let mounts = project
-            .as_ref()
-            .map(ProjectFile::mounts)
-            .unwrap_or_default();
+        let mounts = runtime_as_folder(
+            project
+                .as_ref()
+                .map(ProjectFile::mounts)
+                .unwrap_or_default(),
+            &out,
+        );
         // The runtime lands where the project says, else as
         // `runtime_place` finds it.
         let runtime = match &config.project.runtime {
@@ -728,7 +789,7 @@ pub fn rojo_project(tree: &Tree, root: &Path, base: &Path, compiled: bool) -> Va
 
         false => &[&tree.out],
     };
-    let runtime = tree.out.join("alloy.luau");
+    let runtime = tree.out.join(crate::runtime::DIR);
     let mounted = tree.mounts.iter().any(|m| m.disk == runtime)
         || carries_runtime(&tree.mounts, carriers, &tree.runtime);
 
@@ -925,18 +986,9 @@ pub fn sourcemap(tree: &Tree, root: &Path, mirror: Option<&Path>) -> std::io::Re
     }
 
     if !tree.runtime.is_empty() {
-        let file = tree
-            .out
-            .join("alloy.luau")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let mut n = node(
-            tree.runtime.last().map(String::as_str).unwrap_or("Alloy"),
-            "ModuleScript",
-            Some(file),
-        );
-        n.insert("children".into(), json!([]));
-        place(&tree.runtime, n);
+        let name = tree.runtime.last().map(String::as_str).unwrap_or("Alloy");
+
+        place(&tree.runtime, runtime_node(name, &tree.out));
     }
 
     game.insert("children".into(), Value::Array(children));
@@ -1337,7 +1389,7 @@ pkg = ["Packages", "@game/ReplicatedStorage/Packages"]
         );
         assert_eq!(
             src["tree"]["ReplicatedStorage"]["Alloy"]["$path"],
-            "build/alloy.luau"
+            "build/alloy"
         );
 
         let build = rojo_project(&t, root, &root.join(".alloy"), true);
@@ -1351,7 +1403,7 @@ pkg = ["Packages", "@game/ReplicatedStorage/Packages"]
         );
         assert_eq!(
             build["tree"]["ReplicatedStorage"]["Alloy"]["$path"],
-            "../build/alloy.luau"
+            "../build/alloy"
         );
     }
 
@@ -1468,7 +1520,7 @@ pkg = ["Packages", "@game/ReplicatedStorage/Packages"]
       "$className": "ReplicatedStorage",
       "Shared": { "$path": "src/shared" },
       "Packages": { "$path": "Packages" },
-      "Alloy": { "$path": "build/alloy.luau" }
+      "Alloy": { "$path": "build/alloy" }
     },
     "ServerScriptService": {
       "$className": "ServerScriptService",
@@ -1526,7 +1578,7 @@ pkg = ["Packages", "@game/ReplicatedStorage/Packages"]
             vec!["ReplicatedStorage", "Packages", "jecs"]
         );
         assert!(instance_path(&t, Path::new("tools/gen.aly")).is_none());
-        // The tree already mounts `build/alloy.luau`, so that is the
+        // The tree already mounts `build/alloy`, so that is the
         // runtime's place.
         assert_eq!(t.runtime, vec!["ReplicatedStorage", "Alloy"]);
         assert_eq!(
@@ -1660,8 +1712,42 @@ pkg = ["Packages", "@game/ReplicatedStorage/Packages"]
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A project from before the runtime was a folder mounts
+    /// `build/alloy.luau`. The tree reads the mount as the folder the
+    /// build writes, so the runtime keeps its place and gets no second
+    /// node.
+    #[test]
+    fn a_mount_of_the_runtime_file_is_the_runtime_folder() {
+        let dir = temp("runtime-file");
+        write(
+            &dir,
+            "default.project.json",
+            r#"{ "name": "p", "tree": { "$className": "DataModel",
+                 "ReplicatedStorage": { "$className": "ReplicatedStorage",
+                   "Alloy": { "$path": "build/alloy.luau" } } } }"#,
+        );
+        let t = Tree::load(&dir, &Config::default());
+        assert_eq!(t.runtime, vec!["ReplicatedStorage", "Alloy"]);
+        assert_eq!(t.mounts[0].disk, Path::new("build/alloy"));
+
+        let config = Config::parse(
+            "[mount]\nalloy = [\"build/alloy.luau\", \"@game/ReplicatedStorage/Alloy\"]\n",
+            Path::new("alloy.toml"),
+        )
+        .unwrap();
+        let t = Tree::load(&dir, &config);
+        assert_eq!(t.runtime, vec!["ReplicatedStorage", "Alloy"]);
+        let built = rojo_project(&t, &dir, &dir.join(".alloy"), true);
+        assert_eq!(
+            built["tree"]["ReplicatedStorage"]["Alloy"],
+            json!({ "$path": "../build/alloy" })
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A node that mounts `[build] in` mounts the output in the build
-    /// project, and so carries `build/alloy.luau`. The runtime went to
+    /// project, and so carries `build/alloy`. The runtime went to
     /// `ReplicatedStorage/Alloy` too, so Rojo made two copies of it,
     /// and nothing required the one under the node.
     #[test]
@@ -1709,7 +1795,7 @@ pkg = ["Packages", "@game/ReplicatedStorage/Packages"]
         let source = rojo_project(&t, &dir, &dir, false);
         assert_eq!(
             source["tree"]["ReplicatedStorage"]["Game"]["alloy"],
-            json!({ "$path": "build/alloy.luau" })
+            json!({ "$path": "build/alloy" })
         );
 
         let _ = std::fs::remove_dir_all(&dir);

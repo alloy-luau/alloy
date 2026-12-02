@@ -409,11 +409,7 @@ fn reports_beside(
     }
 
     // The runtime sits beside the artifact, which requires it by alias.
-    std::fs::write(
-        dir.join("alloy.luau"),
-        std::fs::read_to_string(root.join("alloy/std/alloy.luau")).unwrap(),
-    )
-    .unwrap();
+    alloy::runtime::write(&dir).unwrap();
     // Without this the analyzer runs nonstrict, and the require gives
     // `any`: every std type in the artifact would go unchecked.
     std::fs::write(dir.join(".luaurc"), "{ \"languageMode\": \"strict\" }\n").unwrap();
@@ -978,11 +974,7 @@ fn an_exporting_module_returns_one_value_to_require() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".luaurc"), "{ \"languageMode\": \"strict\" }\n").unwrap();
-    std::fs::write(
-        dir.join("alloy.luau"),
-        std::fs::read_to_string(root.join("alloy/std/alloy.luau")).unwrap(),
-    )
-    .unwrap();
+    alloy::runtime::write(&dir).unwrap();
 
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
     let mut files = Vec::new();
@@ -1047,11 +1039,7 @@ fn a_returning_module_types_through_its_value() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".luaurc"), "{ \"languageMode\": \"strict\" }\n").unwrap();
-    std::fs::write(
-        dir.join("alloy.luau"),
-        std::fs::read_to_string(root.join("alloy/std/alloy.luau")).unwrap(),
-    )
-    .unwrap();
+    alloy::runtime::write(&dir).unwrap();
 
     let module = "local Palette = { dark = \"#111111\" }\n\nfunction Palette.tint(hex: string): string\n    return hex\nend\n\nreturn Palette\n";
     std::fs::write(dir.join("palette.aly"), module).unwrap();

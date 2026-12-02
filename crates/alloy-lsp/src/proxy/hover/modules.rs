@@ -495,7 +495,7 @@ fn runtime_type(name: &str) -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     let mut depth = 0i32;
 
-    for line in alloy::RUNTIME
+    for line in alloy::runtime::SOURCE
         .lines()
         .skip_while(|l| !(l.starts_with(&head) && l[head.len()..].starts_with([' ', '<', '='])))
     {
@@ -548,6 +548,12 @@ pub(crate) fn module_target(
     aliases: &[(String, PathBuf)],
 ) -> Option<PathBuf> {
     let dir = from.and_then(Path::parent);
+
+    // A std spec is a name of the std, not a file of the project; see
+    // `alloy::modules::resolve`.
+    if alloy::std_names::module_of_spec(spec).is_some() {
+        return None;
+    }
 
     if let Some(tail) = spec.strip_prefix("@self/") {
         if !alloy::build::is_init(from?) {

@@ -1347,7 +1347,11 @@ impl Server {
                     .to_string();
                 let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-                if st.runtime_uri.as_deref() == Some(uri.as_str()) || uri.ends_with(SCRATCH_SUFFIX)
+                if st
+                    .runtime_uri
+                    .as_deref()
+                    .is_some_and(|folder| uri.starts_with(folder))
+                    || uri.ends_with(SCRATCH_SUFFIX)
                 {
                     return;
                 }
@@ -2248,6 +2252,8 @@ impl Server {
                                 .unwrap_or(child);
                         }
                     }
+
+                    st.follow_runtime_exports(result);
                 }
 
                 // The rewrites of the lints in the range, as quick fixes,

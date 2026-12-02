@@ -521,8 +521,9 @@ fn an_init_module_requires_the_runtime_from_the_folder_above_it() {
             false => folder,
         };
 
+        // The runtime is a folder, and its `init.luau` is the module.
         assert!(
-            folder.join(spec).with_extension("luau").is_file(),
+            folder.join(spec).join("init.luau").is_file(),
             "{out}: {spec} names no runtime"
         );
     }

@@ -389,6 +389,7 @@ mod tests {
         .expect("the file");
         let roots = watch_roots(&dir, &config);
         assert!(!roots.contains(&dir.join("build/alloy.luau")));
+        assert!(!roots.contains(&dir.join("build/alloy")));
 
         // An ingot's manifest and every place its binary may be. The
         // folder walk skips `target`, where cargo writes the binary.

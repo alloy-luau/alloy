@@ -10,7 +10,7 @@ use super::*;
 /// or an empty string for a type with none. `None` for a name the
 /// runtime declares no type for.
 fn runtime_type_params(name: &str) -> Option<String> {
-    crate::RUNTIME.lines().find_map(|line| {
+    crate::runtime::SOURCE.lines().find_map(|line| {
         let rest = line.strip_prefix("export type ")?.strip_prefix(name)?;
 
         if rest.starts_with('<') {

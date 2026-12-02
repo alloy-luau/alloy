@@ -479,7 +479,7 @@ pub(crate) fn a_project_file_gives_the_mounts_of_a_module_offer() {
         mirror: dir.join("mirror"),
         ..State::default()
     };
-    let mounts = st.instance_mounts();
+    let mounts = st.instance_tree().0;
 
     assert_eq!(
         crate::proxy::navigation::module_file_of("ReplicatedStorage.Packages.lever", &mounts),
@@ -491,4 +491,186 @@ pub(crate) fn a_project_file_gives_the_mounts_of_a_module_offer() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The runtime is a folder of modules, so the child offers each one as
+/// a module to require. None is a module the author imports: a name of
+/// the std comes in by its own import line.
+#[test]
+pub(crate) fn the_auto_import_pass_drops_a_module_of_the_runtime() {
+    let dir = std::env::temp_dir().join(format!("alloy-runtime-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("temp dir");
+    // The mount of `src` carries the runtime, at `Game.alloy`. Without
+    // the rule, `Game.alloy.std.core` reads as a file under `src`.
+    std::fs::write(
+        dir.join("alloy.toml"),
+        "[build]\nin = \"src\"\nout = \"out\"\n\n\
+         [mount]\ngame = [\"src\", \"@game/ReplicatedStorage/Game\"]\n",
+    )
+    .expect("toml");
+    std::fs::write(dir.join("src/util.luau"), "return {}\n").expect("module");
+
+    let src = "print(1)\n";
+    let main = dir.join("src/main.aly");
+    std::fs::write(&main, src).expect("main");
+
+    let uri = format!("file://{}", main.display());
+    let mut st = State {
+        root: Some(dir.clone()),
+        mirror: dir.join("mirror"),
+        snippets: true,
+        ..State::default()
+    };
+    let options = EmitOptions {
+        file_name: main.to_string_lossy().into_owned(),
+        ..EmitOptions::default()
+    };
+    st.docs.insert(
+        uri.clone(),
+        Doc::new(
+            src.to_string(),
+            1,
+            &options,
+            &alloy::luaux::Config::default(),
+            None,
+        ),
+    );
+
+    assert_eq!(
+        st.instance_tree().1,
+        vec!["ReplicatedStorage", "Game", "alloy"]
+    );
+
+    let row = |name: &str, instance: &str| {
+        json!({
+            "label": name,
+            "kind": 9,
+            "detail": instance,
+            "documentation": { "kind": "markdown", "value": format!(
+                "```luau\nlocal {name} = require({instance})\n\n```\n\ngame/{}",
+                instance.replace('.', "/")
+            ) },
+            "additionalTextEdits": [{
+                "newText": format!("local {name} = require({instance})\n"),
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            }],
+        })
+    };
+    let mut result = json!([
+        row("alloy", "ReplicatedStorage.Game.alloy"),
+        row("core", "ReplicatedStorage.Game.alloy.std.core"),
+        row("net", "ReplicatedStorage.Game.alloy.std.net"),
+        row("util", "ReplicatedStorage.Game.util"),
+    ]);
+    st.rewrite_child_auto_imports(&uri, &mut result);
+
+    let labels: Vec<&str> = result
+        .as_array()
+        .expect("the rows")
+        .iter()
+        .filter_map(|i| i["label"].as_str())
+        .collect();
+    assert_eq!(labels, vec!["util"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `@alloy/std/signal` is a name of the std. The runtime holds a file
+/// at that path, and a hover that read the file gave the text of the
+/// module in place of the std's own entry.
+#[test]
+pub(crate) fn a_std_spec_names_no_file_of_the_project() {
+    let dir = std::env::temp_dir().join(format!("alloy-std-spec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).expect("temp dir");
+    alloy::runtime::write(&dir.join("build")).expect("the runtime");
+    std::fs::write(
+        dir.join(".luaurc"),
+        "{ \"aliases\": { \"alloy\": \"./build/alloy\" } }\n",
+    )
+    .expect("the configuration");
+
+    let main = dir.join("src/main.aly");
+    let uri = format!("file://{}", main.display());
+    let st = State {
+        root: Some(dir.clone()),
+        mirror: dir.join("mirror"),
+        ..State::default()
+    };
+    let aliases = project_aliases(&dir.join("src"), Some(&dir));
+
+    // The alias leads to the runtime, so the path is a real file.
+    assert!(dir.join("build/alloy/std/signal.luau").is_file());
+    assert_eq!(
+        st.resolve_spec(&uri, "@alloy"),
+        Some(dir.join("build/alloy"))
+    );
+
+    for spec in ["@alloy/std", "@alloy/std/signal", "@alloy/std/collections"] {
+        assert_eq!(st.resolve_spec(&uri, spec), None, "{spec}");
+        assert_eq!(
+            alloy::modules::resolve(spec, &main, &aliases),
+            None,
+            "{spec}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The main module of the runtime exports each name and declares none.
+/// A definition the child gives there moves to the declaration.
+#[test]
+pub(crate) fn a_definition_in_the_main_module_moves_to_the_declaration() {
+    let out = Path::new("/p/build");
+    let main = alloy::runtime::main_file(out);
+    let st = State::default();
+    st.runtimes.borrow_mut().insert(main.clone());
+
+    let line = alloy::runtime::FILES[0]
+        .1
+        .lines()
+        .position(|l| l == "export type Result<T, E> = core.Result<T, E>")
+        .expect("the export of Result");
+    let range = json!({
+        "start": { "line": line, "character": 0 },
+        "end": { "line": line, "character": 44 },
+    });
+    let core = path_to_uri(&out.join("alloy/std/core.luau"));
+
+    // A `Location`, a `LocationLink`, and a line of an `init.luau`
+    // that is the author's own.
+    let own = json!({ "uri": "file:///p/src/init.luau", "range": range });
+    let mut result = json!([
+        { "uri": path_to_uri(&main), "range": range },
+        { "targetUri": path_to_uri(&main), "targetRange": range, "targetSelectionRange": range },
+        own,
+    ]);
+    st.follow_runtime_exports(&mut result);
+
+    assert_eq!(result[0]["uri"], core);
+    assert_eq!(result[1]["targetUri"], core);
+    assert_eq!(result[0]["range"], result[1]["targetSelectionRange"]);
+    assert_eq!(result[2], own);
+
+    let declared = result[0]["range"]["start"]["line"].as_u64().unwrap() as usize;
+    let text = alloy::runtime::FILES
+        .iter()
+        .find(|(rel, _)| *rel == "std/core.luau")
+        .unwrap()
+        .1;
+    assert!(
+        text.lines()
+            .nth(declared)
+            .unwrap()
+            .starts_with("export type Result<T, E> = ResultOk"),
+    );
+
+    // A line of the main module that exports no name stays.
+    let mut first = json!({ "uri": path_to_uri(&main), "range": {
+        "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } } });
+    let before = first.clone();
+    st.follow_runtime_exports(&mut first);
+    assert_eq!(first, before);
 }

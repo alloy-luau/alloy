@@ -25,7 +25,7 @@ fn run(name: &str, ship: &str) -> Option<String> {
     let dir = std::env::temp_dir().join(format!("alloy-forms-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("alloy.luau"), alloy::RUNTIME).unwrap();
+    alloy::runtime::write(&dir).unwrap();
     fs::write(
         dir.join(".luaurc"),
         "{ \"aliases\": { \"alloy\": \"./alloy\" } }\n",

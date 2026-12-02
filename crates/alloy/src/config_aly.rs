@@ -312,7 +312,7 @@ fn require(lua: &Lua, dir: &Path, spec: &str) -> Result<Value, String> {
         (
             RUNTIME_SPEC.to_string(),
             Box::new(|| {
-                lua.load(crate::RUNTIME)
+                lua.load(crate::runtime::chunk())
                     .set_name("@alloy")
                     .eval::<Value>()
                     .map_err(lua_error)

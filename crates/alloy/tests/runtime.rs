@@ -7,10 +7,10 @@
 #[test]
 fn the_rate_limiter_declares_its_state_before_it_reads_it() {
     for name in ["buckets", "on_limited"] {
-        let first = alloy::RUNTIME
+        let first = alloy::runtime::SOURCE
             .find(name)
             .unwrap_or_else(|| panic!("the runtime names `{name}`"));
-        let declared = alloy::RUNTIME
+        let declared = alloy::runtime::SOURCE
             .find(&format!("local {name} "))
             .unwrap_or_else(|| panic!("the runtime declares `{name}`"));
 
@@ -33,7 +33,7 @@ fn a_new_collection_takes_the_values_it_is_given() {
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     let lua = mlua::Lua::new();
-    let runtime: mlua::Table = lua.load(alloy::RUNTIME).eval().unwrap();
+    let runtime: mlua::Table = lua.load(alloy::runtime::chunk()).eval().unwrap();
     let require = lua
         .create_function(move |_, _: String| Ok(runtime.clone()))
         .unwrap();
@@ -50,7 +50,7 @@ fn a_new_collection_takes_the_values_it_is_given() {
 #[test]
 fn a_remote_answers_attributes_get() {
     let lua = mlua::Lua::new();
-    let runtime: mlua::Table = lua.load(alloy::RUNTIME).eval().unwrap();
+    let runtime: mlua::Table = lua.load(alloy::runtime::chunk()).eval().unwrap();
     lua.globals().set("alloy", runtime).unwrap();
 
     let got: (i64, String) = lua
@@ -74,8 +74,8 @@ fn a_remote_answers_attributes_get() {
 #[test]
 fn every_copy_of_the_runtime_reads_the_attributes_of_a_function() {
     let lua = mlua::Lua::new();
-    let game: mlua::Table = lua.load(alloy::RUNTIME).eval().unwrap();
-    let package: mlua::Table = lua.load(alloy::RUNTIME).eval().unwrap();
+    let game: mlua::Table = lua.load(alloy::runtime::chunk()).eval().unwrap();
+    let package: mlua::Table = lua.load(alloy::runtime::chunk()).eval().unwrap();
     lua.globals().set("game_alloy", game).unwrap();
     lua.globals().set("package_alloy", package).unwrap();
 
@@ -101,7 +101,7 @@ fn every_copy_of_the_runtime_reads_the_attributes_of_a_function() {
 fn the_shim_answers_each_side_check_the_runtime_makes() {
     let lua = mlua::Lua::new();
     lua.load(alloy::SHIM).exec().unwrap();
-    let runtime: mlua::Table = lua.load(alloy::RUNTIME).eval().unwrap();
+    let runtime: mlua::Table = lua.load(alloy::runtime::chunk()).eval().unwrap();
     lua.globals().set("alloy", runtime).unwrap();
 
     let got: (bool, bool, bool, bool, bool) = lua
@@ -132,12 +132,17 @@ fn the_runtime_checks_under_the_default_node_limit() {
     };
     let dir = std::env::temp_dir().join(format!("alloy-runtime-limit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("alloy.luau"), alloy::RUNTIME).unwrap();
+    alloy::runtime::write(&dir).unwrap();
 
     // No Roblox definitions: an unknown global is a report of its own,
-    // and the walk counts the types of the module alone.
+    // and the walk counts the types of each module alone.
     let out = std::process::Command::new(&binary)
-        .args(["analyze", "--flag:LuauSolverV2=true", "alloy.luau"])
+        .args(["analyze", "--flag:LuauSolverV2=true"])
+        .args(
+            alloy::runtime::FILES
+                .iter()
+                .map(|(rel, _)| format!("alloy/{rel}")),
+        )
         .current_dir(&dir)
         .output()
         .expect("luau-lsp runs");

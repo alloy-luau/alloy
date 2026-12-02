@@ -1106,6 +1106,13 @@ fn place_on_disk(rest: &str, aliases: &[(String, PathBuf)]) -> Option<PathBuf> {
 /// `@self/x`, or `@alias/x`, with `.aly`, `.alx`, `.luau`, `.lua`, or an
 /// `init` file.
 pub fn resolve(spec: &str, from: &Path, aliases: &[(String, PathBuf)]) -> Option<PathBuf> {
+    // A std spec names no file the author wrote. The runtime holds a
+    // module at that path, and an import of the std writes no require
+    // of it: the name reads off the runtime's main module.
+    if crate::std_names::module_of_spec(spec).is_some() {
+        return None;
+    }
+
     let base = if let Some(tail) = spec.strip_prefix("@self/") {
         // `@self` is the folder of an `init` file. Any other file has no
         // folder of its own, so the spec names no module there.

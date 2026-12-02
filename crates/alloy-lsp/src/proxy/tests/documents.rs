@@ -70,7 +70,8 @@ fn a_package_names_the_runtime_of_the_game() {
 
     assert_eq!(alias("packages/.ember/lib"), "../../../build/alloy");
     assert_eq!(alias(""), "./build/alloy");
-    assert!(st.mirror.join("build/alloy.luau").is_file());
+    assert!(st.mirror.join("build/alloy/init.luau").is_file());
+    assert!(st.mirror.join("build/alloy/std/core.luau").is_file());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -664,14 +665,18 @@ pub(crate) fn mount_aliases_off_leaves_the_luau_config_alone() {
 }
 #[test]
 pub(crate) fn a_mirrored_sourcemap_points_at_luau() {
-    let text = r#"{"name":"game","className":"DataModel","children":[{"name":"Shared","className":"ModuleScript","filePaths":["src/shared/init.aly"],"children":[{"name":"Alloy","className":"ModuleScript","filePaths":["build/alloy.luau"]}]}]}"#;
+    let text = r#"{"name":"game","className":"DataModel","children":[{"name":"Shared","className":"ModuleScript","filePaths":["src/shared/init.aly"],"children":[{"name":"Alloy","className":"ModuleScript","filePaths":["build/alloy/init.luau"],"children":[{"name":"std","className":"Folder","children":[{"name":"core","className":"ModuleScript","filePaths":["build/alloy/std/core.luau"]}]}]}]}]}"#;
     let root = Path::new("/w");
     let out = mirrored_sourcemap(text, &root.join("src"), Some(&root.join("build")), root);
     let json: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(json["children"][0]["filePaths"][0], "src/shared/init.luau");
+    // Each module of the runtime moves with the main module, so a
+    // require of one finds the mirror's copy.
+    let alloy = &json["children"][0]["children"][0];
+    assert_eq!(alloy["filePaths"][0], "src/alloy/init.luau");
     assert_eq!(
-        json["children"][0]["children"][0]["filePaths"][0],
-        "src/alloy.luau"
+        alloy["children"][0]["children"][0]["filePaths"][0],
+        "src/alloy/std/core.luau"
     );
 }
 #[test]

@@ -219,7 +219,7 @@ fn scenario(child: &std::path::Path) {
     assert!(
         seen.iter().all(|m| m["params"]["uri"]
             .as_str()
-            .is_none_or(|u| !u.ends_with("alloy.luau"))),
+            .is_none_or(|u| !u.ends_with("/alloy/init.luau") && !u.contains("/alloy/std/"))),
         "runtime shadow leaked"
     );
 

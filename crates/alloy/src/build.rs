@@ -1253,14 +1253,9 @@ fn run_inner(
     }
 
     // The runtime rides along with the output. It goes first: the tree
-    // mounts it, so the sourcemap below names its file.
-    let runtime = out.join("alloy.luau");
-    expected.insert(runtime.clone());
-
-    if std::fs::read_to_string(&runtime).ok().as_deref() != Some(crate::RUNTIME) {
-        std::fs::create_dir_all(&out)?;
-        std::fs::write(&runtime, crate::RUNTIME)?;
-    }
+    // mounts it, so the sourcemap below names its files.
+    expected.extend(crate::runtime::files(&out).map(|(path, _)| path));
+    crate::runtime::write(&out)?;
 
     // The tree describes the Rojo project of the output and the
     // sourcemap.
@@ -1727,7 +1722,7 @@ impl Deps {
         }
 
         self.artifacts
-            .push((out.join("alloy.luau"), crate::RUNTIME.to_string()));
+            .extend(crate::runtime::files(&out).map(|(path, text)| (path, text.to_string())));
 
         Ok(Dep { input, out })
     }

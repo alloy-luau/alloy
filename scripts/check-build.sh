@@ -49,7 +49,7 @@ rm -f "$dir/.err"
 lines=0
 for f in "${files[@]}"; do
   rel="${f#"$dir"/}"
-  case "$rel" in alloy.luau) continue ;; esac
+  case "$rel" in alloy/*) continue ;; esac
   src="$root/../examples/${rel%.luau}.aly"
   [ -f "$src" ] || src="$root/../examples/${rel%.luau}.alx"
   [ -f "$src" ] || continue

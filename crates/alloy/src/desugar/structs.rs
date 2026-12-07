@@ -848,22 +848,6 @@ impl<'s> Desugar<'s> {
     `new UserId(5)` and `UserId.raw(id)` cast between the two.
     */
     fn newtype_decl(&mut self, st: &StructDecl, inner: TokSpan) {
-        if !self.options.fflags.on(&crate::fflags::NEWTYPE_SYNTAX) {
-            let report = format!(
-                "a struct over one type is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                crate::fflags::NEWTYPE_SYNTAX.name
-            );
-            let at = self.byte_start(st.name);
-
-            if !self
-                .diagnostics
-                .iter()
-                .any(|d| d.start == at && d.message == report)
-            {
-                self.diagnose(st.name, &report);
-            }
-        }
-
         let name = self.decl_name(st.name);
         let inner = self.copy_type_to_string(inner);
         let inner = inner.trim();

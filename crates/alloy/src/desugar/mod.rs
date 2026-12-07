@@ -110,8 +110,7 @@ pub struct EmitOptions {
     /// are skipped. A file with an `--@alloy-expect-error` still lints,
     /// since a lint meets that directive.
     pub ship_only: bool,
-    /// `[fflags]`: the features that are not the default yet. See
-    /// `crate::fflags`.
+    /// `[fflags]`: the flags that change the emit. See `crate::fflags`.
     pub fflags: crate::fflags::FFlags,
     /// Extensions declared anywhere in the project, so a call by one of
     /// their names routes through the dispatcher in every file, not only
@@ -678,18 +677,6 @@ pub const TABLE_METHODS: &[&str] = &[
     "move", "maxn",
 ];
 
-/// The functions of the std that sit behind
-/// `AlloyExperimentalStdAdditions`: the module and the name.
-pub const STD_ADDITIONS: &[(&str, &str)] = &[
-    ("Array", "range"),
-    ("Result", "all"),
-    ("Future", "timeout"),
-    ("Future", "retry"),
-    ("Future", "from_signal"),
-    ("Future", "debounce"),
-    ("Future", "throttle"),
-];
-
 /// The methods a string has under `AlloyExperimentalStringMethods`, on
 /// top of the ones the `string` library gives it.
 pub const STRING_METHODS: &[&str] = &[
@@ -835,7 +822,6 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         pipe_topics: Vec::new(),
         pipe_next: 0,
         comp_next: 0,
-        chained: options.fflags.on(&crate::fflags::CHAINED_COMPARISON_SYNTAX),
         pipe_ops: Vec::new(),
         emit_layout: Vec::new(),
         contract_names: HashSet::new(),
@@ -917,6 +903,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
 
             spans
         },
+        angle_spans: chunk.angle_calls.iter().map(|(span, _)| *span).collect(),
     };
 
     for (name, decl) in &options.import_attributes {
@@ -1766,8 +1753,6 @@ struct Desugar<'s> {
     pipe_next: u32,
     /// The number of the last comprehension, for the name of its list.
     comp_next: u32,
-    /// `AlloyExperimentalChainedComparisonSyntax` is on.
-    chained: bool,
     /// See [`crate::Output::pipe_ops`].
     pipe_ops: Vec<(u32, String)>,
     /// See [`crate::Output::emit_layout`].
@@ -2010,6 +1995,9 @@ struct Desugar<'s> {
     /// enum variants. The hoist scan reads tokens, and a name in there
     /// is no use of the declaration below it.
     non_value_spans: Vec<TokSpan>,
+    /// The `<...>` of each `id<number>(5)`. Such a form is no chained
+    /// comparison: the `single_angle_call` lint names the call instead.
+    angle_spans: Vec<TokSpan>,
 }
 
 /// One instance method an `impl` block writes, in spans, so the type
@@ -3488,12 +3476,9 @@ impl<'s> Desugar<'s> {
 
                 // A supertype: `struct<T>` is the struct whose values
                 // are `T`, `struct` alone is any struct, and `enum` is
-                // any enum. Off the flag the word stays as written, and
-                // Luau reports a type it does not know.
+                // any enum. A definitions file keeps the word as written.
                 if matches!(name.as_str(), "struct" | "enum") {
-                    if !self.options.fflags.on(&crate::fflags::SUPERTYPES)
-                        || self.options.definitions
-                    {
+                    if self.options.definitions {
                         self.r.copy(ns, ne);
 
                         return self.copy(ne, end);
@@ -4496,17 +4481,13 @@ f(1)
     /// form and sits on it. Luau's own attributes pass.
     #[test]
     fn a_type_function_body_takes_luau_alone() {
-        let options = EmitOptions {
-            fflags: toml::from_str("OnByDefault = true").unwrap(),
-            ..EmitOptions::default()
-        };
         let reports = |line: &str| -> Vec<(u32, String)> {
             let src = format!(
                 "export type function f(t)\n    local found, xs = false, {{}}\n    {line}\n    return t\nend\n"
             );
             let at = src.find(line).unwrap() as u32;
 
-            crate::compile_with(&src, &options)
+            crate::compile(&src)
                 .unwrap()
                 .diagnostics
                 .into_iter()

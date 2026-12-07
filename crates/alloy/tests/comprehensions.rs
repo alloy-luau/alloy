@@ -1,10 +1,14 @@
 //! Comprehensions, chained comparisons, and the string methods: what
-//! each artifact holds under its flags, and what the source reports
-//! with a flag off.
+//! each artifact holds, and what the source reports. The string methods
+//! sit behind their flag.
 
 use alloy::EmitOptions;
 
-fn compiled(src: &str, fflags: &str) -> alloy::Output {
+fn compiled(src: &str) -> alloy::Output {
+    alloy::compile(src).unwrap()
+}
+
+fn compiled_with(src: &str, fflags: &str) -> alloy::Output {
     let options = EmitOptions {
         fflags: toml::from_str(fflags).unwrap(),
         ..EmitOptions::default()
@@ -13,22 +17,18 @@ fn compiled(src: &str, fflags: &str) -> alloy::Output {
     alloy::compile_with(src, &options).unwrap()
 }
 
+const STRING: &str = "AlloyExperimentalStringMethods = true\n";
+
 fn messages(out: &alloy::Output) -> Vec<&str> {
     out.diagnostics.iter().map(|d| d.message.as_str()).collect()
 }
-
-const SYNTAX: &str = "AlloyExperimentalComprehensionSyntax = true\n";
-const BOTH: &str =
-    "AlloyExperimentalComprehensionSyntax = true\nAlloyExperimentalComprehensionAnalysis = true\n";
-const CHAIN: &str = "AlloyExperimentalChainedComparisonSyntax = true\n";
-const STRING: &str = "AlloyExperimentalStringMethods = true\n";
 
 /// The header is the header of a `for` loop, and `=` counts. The
 /// filter guards the append.
 #[test]
 fn a_comprehension_is_a_loop_in_a_function_called_in_place() {
     let src = "local xs = { 1, 2 }\nlocal a = [ x * 2 for _, x in xs if x > 1 ]\nlocal b = [ k for k, v in xs where v ]\nlocal c = [ i * i for i = 1, 3 ]\nprint(a, b, c)\n";
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
 
     for want in [
@@ -46,7 +46,7 @@ fn a_comprehension_is_a_loop_in_a_function_called_in_place() {
 fn a_comprehension_keeps_the_lines_of_the_source() {
     let src =
         "local xs = { 1, 2 }\nlocal a = [\n    x + 1\n    for x in xs\n    if x > 1\n]\nprint(a)\n";
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert_eq!(
         out.ship.lines().count(),
@@ -65,48 +65,29 @@ fn a_comprehension_keeps_the_lines_of_the_source() {
 #[test]
 fn a_comprehension_passes_the_varargs_in() {
     let src = "local function f(...)\n    return [ x + select(\"#\", ...) for x in { 1 } ]\nend\nprint(f)\n";
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(out.ship.contains("(function(...) "), "{}", out.ship);
     assert!(out.ship.contains("end)(...))"), "{}", out.ship);
 }
 
-/// The analysis flag changes the check artifact alone: without it the
-/// list and the result are `any`.
+/// The check artifact types the list: it is no `any`.
 #[test]
-fn the_analysis_flag_types_the_check_artifact() {
+fn the_check_artifact_types_a_comprehension() {
     let src = "local xs = { 1, 2 }\nlocal a = [ x for x in xs ]\nprint(a)\n";
-    let options = |fflags: &str| EmitOptions {
+    let options = EmitOptions {
         check: true,
-        fflags: toml::from_str(fflags).unwrap(),
         ..EmitOptions::default()
     };
-    let loose = alloy::compile_with(src, &options(SYNTAX)).unwrap().check;
-    let typed = alloy::compile_with(src, &options(BOTH)).unwrap().check;
+    let typed = alloy::compile_with(src, &options).unwrap().check;
 
-    assert!(loose.contains("local __list1: { any } = {}"), "{loose}");
-    assert!(loose.contains(":: any)"), "{loose}");
     assert!(typed.contains("local __list1 = {}"), "{typed}");
     assert!(!typed.contains(":: any)"), "{typed}");
 }
 
 #[test]
-fn a_comprehension_needs_its_flag() {
-    let out = compiled("local a = [ x for x in { 1 } ]\nprint(a)\n", "");
-    assert_eq!(
-        messages(&out),
-        [
-            "a comprehension is not final; set `AlloyExperimentalComprehensionSyntax = true` under `[fflags]` in alloy.toml to use it"
-        ]
-    );
-}
-
-#[test]
 fn a_comprehension_takes_plain_names() {
-    let out = compiled(
-        "local a = [ x for { x } in { { x = 1 } } ]\nprint(a)\n",
-        SYNTAX,
-    );
+    let out = compiled("local a = [ x for { x } in { { x = 1 } } ]\nprint(a)\n");
     assert_eq!(
         messages(&out),
         ["a comprehension takes plain loop names; destructure the item in a `for` loop"]
@@ -116,7 +97,7 @@ fn a_comprehension_takes_plain_names() {
 /// An array literal is not a comprehension, with the flag on or off.
 #[test]
 fn an_array_literal_stays_an_array() {
-    let out = compiled("local a = [ 1, 2 ]\nprint(a)\n", SYNTAX);
+    let out = compiled("local a = [ 1, 2 ]\nprint(a)\n");
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(out.ship.contains("Array.from({ 1, 2 })"), "{}", out.ship);
 }
@@ -126,7 +107,7 @@ fn an_array_literal_stays_an_array() {
 #[test]
 fn a_chain_is_its_pairs_joined_with_and() {
     let src = "local n = 3\nlocal function f() return 5 end\nprint(1 < n <= 10, 10 >= n > 1, 0 <= f() < 10)\n";
-    let out = compiled(src, CHAIN);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
 
     for want in [
@@ -140,24 +121,18 @@ fn a_chain_is_its_pairs_joined_with_and() {
 
 #[test]
 fn a_chain_goes_one_way() {
-    let out = compiled("local n = 3\nprint(1 < n > 0)\n", CHAIN);
+    let out = compiled("local n = 3\nprint(1 < n > 0)\n");
     assert_eq!(
         messages(&out),
         ["a chained comparison goes one way: `<` and `<=`, or `>` and `>=`"]
     );
 }
 
-/// With the flag off the text goes to Luau as it is. Parentheses and
-/// `==` never chain.
+/// Parentheses and `==` never chain.
 #[test]
-fn a_chain_needs_its_flag_and_leaves_the_rest() {
-    let src = "local n = 3\nprint(1 < n < 10)\n";
-    let out = compiled(src, "");
-    assert_eq!(messages(&out), [] as [&str; 0]);
-    assert!(out.ship.contains("print(1 < n < 10)"), "{}", out.ship);
-
+fn a_chain_leaves_the_rest() {
     let src = "local n = 3\nprint((1 < n) == true, n == 3 == true)\n";
-    let out = compiled(src, CHAIN);
+    let out = compiled(src);
     assert!(
         out.ship.contains("print((1 < n) == true, n == 3 == true)"),
         "{}",
@@ -170,7 +145,7 @@ fn a_chain_needs_its_flag_and_leaves_the_rest() {
 #[test]
 fn a_string_method_goes_through_the_runtime() {
     let src = "local s = \" a \"\nprint(s:trim(), s:pad_start(5, \"0\"), s:upper())\n";
-    let out = compiled(src, STRING);
+    let out = compiled_with(src, STRING);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(
         out.ship.contains(
@@ -185,31 +160,20 @@ fn a_string_method_goes_through_the_runtime() {
         out.check
     );
 
-    let off = compiled(src, "");
+    let off = compiled(src);
     assert!(off.ship.contains("s:trim()"), "{}", off.ship);
 }
 
-/// A new function of a std module reports with its flag off. A local
-/// of the same name is not the std module.
+/// A new function of a std module compiles. A local of the same name
+/// is not the std module.
 #[test]
-fn a_std_addition_needs_its_flag() {
+fn a_std_addition_compiles() {
     let src = "local xs = Array.range(1, 3)\nprint(xs)\n";
-    assert_eq!(
-        messages(&compiled(src, "")),
-        [
-            "`Array.range` is not final; set `AlloyExperimentalStdAdditions = true` under `[fflags]` in alloy.toml to use it"
-        ]
-    );
-    assert_eq!(
-        messages(&compiled(src, "AlloyExperimentalStdAdditions = true\n")),
-        [] as [&str; 0]
-    );
+    assert_eq!(messages(&compiled(src)), [] as [&str; 0]);
 
     let own = "local Array = { range = print }\nArray.range(1, 3)\n";
-    assert_eq!(messages(&compiled(own, "")), [] as [&str; 0]);
+    assert_eq!(messages(&compiled(own)), [] as [&str; 0]);
 }
-
-const LOGICAL: &str = "AlloyExperimentalLogicalAssignSyntax = true\n";
 
 /// The target reads two times in the emit, so a call in it runs one
 /// time, into a local.
@@ -217,7 +181,7 @@ const LOGICAL: &str = "AlloyExperimentalLogicalAssignSyntax = true\n";
 fn a_logical_assignment_is_the_assignment_of_the_operator() {
     let src =
         "local a, t = nil, {}\na or= 1\na and= a + 1\nt.x or= {}\nt[f()].y and= g()\nprint(a, t)\n";
-    let out = compiled(src, LOGICAL);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
 
     for want in [
@@ -231,15 +195,4 @@ fn a_logical_assignment_is_the_assignment_of_the_operator() {
 
     assert_eq!(out.ship.matches("f()").count(), 1, "{}", out.ship);
     assert_eq!(out.ship.lines().count(), src.lines().count());
-}
-
-#[test]
-fn a_logical_assignment_needs_its_flag() {
-    let out = compiled("local a = nil\na or= 1\nprint(a)\n", "");
-    assert_eq!(
-        messages(&out),
-        [
-            "`or=` is not final; set `AlloyExperimentalLogicalAssignSyntax = true` under `[fflags]` in alloy.toml to use it"
-        ]
-    );
 }

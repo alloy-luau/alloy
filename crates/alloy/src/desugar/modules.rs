@@ -443,59 +443,7 @@ impl<'s> Desugar<'s> {
     /// Reports a std name the file writes with no import, once per
     /// name: the first use carries the report, and its fix writes the
     /// import that covers every use.
-    /// Reports `Array.range` and the other functions of `STD_ADDITIONS`
-    /// with `AlloyExperimentalStdAdditions` off. The check reads the
-    /// name of a std module in front of the dot, so it is exact. A
-    /// method call, `xs:zip(ys)`, names no module, and a struct of the
-    /// project can have a `zip` of its own, so the new methods are not
-    /// behind the flag.
-    pub(crate) fn check_std_addition(&mut self, e: &Expr) {
-        let Expr::Index {
-            object,
-            key: IndexKey::Field(field),
-            ..
-        } = e
-        else {
-            return;
-        };
-        let Expr::Name(module) = object.as_ref() else {
-            return;
-        };
-        let (module, name) = (self.text_of(*module), self.text_of(*field));
-
-        // A module that is not final as a whole has a flag of its own.
-        let flag = match module {
-            "Net" => &crate::fflags::NET_LIBRARY,
-
-            "Width" => &crate::fflags::WIDTH_TYPES,
-
-            _ if STD_ADDITIONS.contains(&(module, name)) => &crate::fflags::STD_ADDITIONS,
-
-            _ => return,
-        };
-
-        if !self.is_local(module) && !self.options.fflags.on(flag) {
-            self.diagnose(
-                *field,
-                &format!(
-                    "`{module}.{name}` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    flag.name
-                ),
-            );
-        }
-    }
-
     pub(crate) fn check_std_name(&mut self, at: TokSpan, name: &str) {
-        if name == "None" && !self.options.fflags.on(&crate::fflags::NONE_VALUE) {
-            self.diagnose(
-                at,
-                &format!(
-                    "`None` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::NONE_VALUE.name
-                ),
-            );
-        }
-
         if crate::std_names::is_std_name(name)
             && !self.options.std_globals.ambient(name)
             && !self.std_imports.contains(name)
@@ -624,20 +572,8 @@ impl<'s> Desugar<'s> {
     /// document as a table, on one line. A list in braces takes the
     /// value of each key it names, so the other keys stay out of the
     /// emit. A line that reports binds `nil`, so its names still exist.
-    fn inline_import(&mut self, i: &Import, word: TokSpan, bare: &str) {
+    fn inline_import(&mut self, i: &Import, bare: &str) {
         let anchor = self.byte_start(i.span);
-        let on = self.options.fflags.on(&crate::fflags::INLINE_DATA_SYNTAX);
-
-        if !on {
-            self.diagnose(
-                word,
-                &format!(
-                    "`import inline` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::INLINE_DATA_SYNTAX.name
-                ),
-            );
-        }
-
         let doc = if crate::data::Format::of(bare).is_none() {
             Err("`import inline` reads a `.json` or `.toml` file".to_string())
         } else {
@@ -655,9 +591,7 @@ impl<'s> Desugar<'s> {
             Ok(doc) => Some(doc),
 
             Err(message) => {
-                if on {
-                    self.diagnose(i.path, &message);
-                }
+                self.diagnose(i.path, &message);
 
                 None
             }
@@ -723,8 +657,8 @@ impl<'s> Desugar<'s> {
         let target = self.require_literal(&spec);
         let bare = spec.trim_matches(['"', '\'']);
 
-        if let Some(word) = i.inline {
-            self.inline_import(i, word, bare);
+        if i.inline.is_some() {
+            self.inline_import(i, bare);
 
             return;
         }

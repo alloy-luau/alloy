@@ -1,17 +1,8 @@
-//! The width types: what the artifact holds under the flag, how a
-//! remote packs one, and what the source reports.
+//! The width types: what the artifact holds, how a remote packs one,
+//! and what the source reports.
 
-use alloy::EmitOptions;
-
-const ON: &str = "AlloyExperimentalWidthTypes = true";
-
-fn compiled(src: &str, fflags: &str) -> alloy::Output {
-    let options = EmitOptions {
-        fflags: toml::from_str(fflags).unwrap(),
-        ..EmitOptions::default()
-    };
-
-    alloy::compile_with(src, &options).unwrap()
+fn compiled(src: &str) -> alloy::Output {
+    alloy::compile(src).unwrap()
 }
 
 fn messages(out: &alloy::Output) -> Vec<&str> {
@@ -20,10 +11,7 @@ fn messages(out: &alloy::Output) -> Vec<&str> {
 
 #[test]
 fn a_width_type_is_a_number_under_its_name() {
-    let out = compiled(
-        "local hp: u8 = 5\nlocal x: f32? = nil\nprint(hp + 1, x)\n",
-        ON,
-    );
+    let out = compiled("local hp: u8 = 5\nlocal x: f32? = nil\nprint(hp + 1, x)\n");
 
     assert!(messages(&out).is_empty(), "{:?}", messages(&out));
     assert!(
@@ -36,27 +24,18 @@ fn a_width_type_is_a_number_under_its_name() {
 
 #[test]
 fn a_type_of_the_file_comes_first() {
-    let out = compiled("type u8 = string\nlocal hp: u8 = \"a\"\nprint(hp)\n", ON);
+    let out = compiled("type u8 = string\nlocal hp: u8 = \"a\"\nprint(hp)\n");
 
     assert!(!out.ship.contains("type u8 = number"), "{}", out.ship);
-}
-
-#[test]
-fn the_flag_off_leaves_the_name_alone() {
-    let out = compiled("local hp: u8 = 5\nprint(hp)\n", "");
-
-    assert!(!out.ship.contains("type u8"), "{}", out.ship);
 }
 
 #[test]
 fn a_width_type_packs_as_its_attribute_does() {
     let typed = compiled(
         "struct Shot\n    x: f32\n    power: u8\nend\nremote Fire(shot: Shot, id: u16?) from client\n",
-        ON,
     );
     let attributed = compiled(
         "struct Shot\n    @f32 x: number\n    @u8 power: number\nend\nremote Fire(shot: Shot, @u16 id: number?) from client\n",
-        "",
     );
 
     assert!(messages(&typed).is_empty(), "{:?}", messages(&typed));
@@ -78,7 +57,6 @@ fn a_width_type_packs_as_its_attribute_does() {
 fn a_default_must_fit_the_width_type() {
     let out = compiled(
         "struct Hit\n    hp: u8 = 300\nend\nremote Heal(amount: i8 = 200) from client\nprint(Hit)\n",
-        ON,
     );
 
     assert_eq!(
@@ -90,25 +68,11 @@ fn a_default_must_fit_the_width_type() {
     );
 }
 
-/// `Net` and `Width` are modules of the std that are not final as a
-/// whole, so each call reports under its own flag.
+/// `Net` and `Width` are modules of the std a file imports.
 #[test]
-fn a_std_module_that_is_not_final_needs_its_flag() {
+fn a_std_module_compiles_with_its_import() {
     let src = "import { Net } from \"@alloy/std/net\"\nimport { Width } from \"@alloy/std/width\"\nprint(Net.get(\"x\"), Width.size(\"u8\"))\n";
-    let off = compiled(src, "");
-
-    assert_eq!(
-        messages(&off),
-        vec![
-            "`Net.get` is not final; set `AlloyExperimentalNetLibrary = true` under `[fflags]` in alloy.toml to use it",
-            "`Width.size` is not final; set `AlloyExperimentalWidthTypes = true` under `[fflags]` in alloy.toml to use it",
-        ]
-    );
-
-    let on = compiled(
-        src,
-        "AlloyExperimentalNetLibrary = true\nAlloyExperimentalWidthTypes = true",
-    );
+    let on = compiled(src);
 
     assert!(messages(&on).is_empty(), "{:?}", messages(&on));
     assert!(on.ship.contains("__alloy.Net.get(\"x\")"), "{}", on.ship);

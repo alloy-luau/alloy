@@ -1000,21 +1000,6 @@ impl<'s> Desugar<'s> {
                     unreachable!("matched above");
                 };
 
-                if !self.options.fflags.on(&crate::fflags::RANGE_PATTERN_SYNTAX) {
-                    let report = format!(
-                        "a range pattern is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                        crate::fflags::RANGE_PATTERN_SYNTAX.name
-                    );
-                    let known = self
-                        .diagnostics
-                        .iter()
-                        .any(|d| d.start == self.byte_start(*op) && d.message == report);
-
-                    if !known {
-                        self.diagnose(*op, &report);
-                    }
-                }
-
                 let below = match self.text_of(*op) {
                     "..=" => "<=",
 
@@ -1779,10 +1764,6 @@ impl<'s> Desugar<'s> {
     /// not a plain name, or when the text of this file does not give
     /// the name one annotation that is such a union.
     fn scrutinee_union(&self, head: &Expr) -> Option<(String, Vec<String>)> {
-        if !self.options.fflags.on(&crate::fflags::STRING_UNION_MATCH) {
-            return None;
-        }
-
         match head {
             Expr::Paren { inner, .. } => self.scrutinee_union(inner),
 
@@ -4941,38 +4922,13 @@ mod tests {
 
     const GENERIC: &str = "this match is not exhaustive; add a `default` arm";
 
-    /// A compile with `AlloyExperimentalStringUnionMatch` on.
-    fn union_compiled(src: &str) -> Result<crate::Output, crate::CompileError> {
-        let options = crate::EmitOptions {
-            fflags: toml::from_str("AlloyExperimentalStringUnionMatch = true").unwrap(),
-            ..crate::EmitOptions::default()
-        };
-
-        crate::compile_with(src, &options)
-    }
-
     fn union_messages(src: &str) -> Vec<String> {
-        union_compiled(src)
+        crate::compile(src)
             .unwrap()
             .diagnostics
             .into_iter()
             .map(|d| d.message)
             .collect()
-    }
-
-    /// With the flag off a match over a string union keeps the rule of
-    /// any literal match: it needs a `default` arm.
-    #[test]
-    fn a_string_union_match_needs_its_flag() {
-        let src = "type Mode = \"a\" | \"b\"\nlocal function f(m: Mode)\n    match m with\n        case \"a\" then print(1)\n        case \"b\" then print(2)\n    end\nend\nf(\"a\")\n";
-        let got: Vec<String> = crate::compile(src)
-            .unwrap()
-            .diagnostics
-            .into_iter()
-            .map(|d| d.message)
-            .collect();
-        assert_eq!(got, [GENERIC]);
-        assert!(union_messages(src).is_empty());
     }
 
     /// A match with no `default` over a name whose annotation is a
@@ -5079,7 +5035,7 @@ mod tests {
         }
 
         for src in [&statement, &value] {
-            let out = union_compiled(src).unwrap().ship;
+            let out = crate::compile(src).unwrap().ship;
             assert!(
                 out.contains("else error(\"match: no arm covers this value\", 2)"),
                 "{out}"

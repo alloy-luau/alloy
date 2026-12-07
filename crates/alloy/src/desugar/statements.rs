@@ -2545,19 +2545,6 @@ impl<'s> Desugar<'s> {
     fn append_stmt(&mut self, a: &Assign) {
         let anchor = self.byte_start(a.span);
 
-        if !self.options.fflags.on(&crate::fflags::WALRUS_SYNTAX) {
-            self.diagnose(
-                a.op,
-                &format!(
-                    "`:=` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::WALRUS_SYNTAX.name
-                ),
-            );
-            self.generate(anchor, "");
-
-            return;
-        }
-
         if a.targets.len() != 1 || a.values.len() != 1 {
             self.diagnose(a.span, "`:=` takes one target and one value");
             self.generate(anchor, "");
@@ -2565,7 +2552,7 @@ impl<'s> Desugar<'s> {
             return;
         }
 
-        let checked = self.options.check && self.options.fflags.on(&crate::fflags::WALRUS_ANALYSIS);
+        let checked = self.options.check;
         let target = self.render_to_side(&a.targets[0]);
         let value = self.render_to_side(&a.values[0]);
         let std = self.std();
@@ -2624,21 +2611,6 @@ impl<'s> Desugar<'s> {
 
         let coalesce = self.is_coalesce_assign(a.op);
         let logical = self.logical_assign(a.op);
-
-        if let Some(word) = logical
-            && !self
-                .options
-                .fflags
-                .on(&crate::fflags::LOGICAL_ASSIGN_SYNTAX)
-        {
-            self.diagnose(
-                a.op,
-                &format!(
-                    "`{word}=` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::LOGICAL_ASSIGN_SYNTAX.name
-                ),
-            );
-        }
 
         self.chain_anchor = anchor;
         let (guard, target) = self.target_parts(&a.targets[0], coalesce || logical.is_some());
@@ -3955,8 +3927,7 @@ impl<'s> Desugar<'s> {
         // `yield` and the two artifacts keep one shape.
         if generator {
             let std = self.std();
-            let checked =
-                self.options.check && self.options.fflags.on(&crate::fflags::GENERATOR_ANALYSIS);
+            let checked = self.options.check;
             let name = match checked {
                 true => "generator_checked",
 

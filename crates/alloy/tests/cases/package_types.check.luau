@@ -1,11 +1,11 @@
 -- The types of a package, as a Luau project that installs it reads them.
 local __alloy = require("@alloy") local Named = {} export type Named = {
-read name: (self: any) -> string,
+    read name: (self: any) -> string,
 } Named.name = (nil :: any) :: (self: any) -> string
 
 local Point = {} Point.__index = Point function Point.__new(f: { x: number, y: number? }): Point if f.y == nil then local _y: number = 0 f.y = _y end return ((setmetatable(f, Point) :: any) :: Point) end function Point.new(f: { x: number, y: number? }): Point return Point.__new(f) end export type Point = typeof(setmetatable(({} :: any) :: {
-x: number,
-y: number,
+    x: number,
+    y: number,
  }, Point)) Point.__tostring = function(s: Point) return __alloy.show_struct("Point", (s :: any), { "x", "y" }) end
 
 do
@@ -35,7 +35,7 @@ local Tree = {} Tree.__index = Tree
 function Tree.is(v) return (type(v) == "table" and getmetatable(v) == Tree) end Tree.__tostring = function(v) return __alloy.show_variant("Tree", v) end export type Tree<T> = { read tag: "Leaf", read _1: T } | { read tag: "Node", read _1: Tree<T>, read _2: Tree<T> }
 
 local Grid = {} Grid.__index = Grid function Grid.__new(f: { rows: { number } }): Grid  return ((setmetatable(f, Grid) :: any) :: Grid) end function Grid.new(f: { rows: { number } }): Grid return Grid.__new(f) end export type Grid = typeof(setmetatable(({} :: any) :: {
-rows: { number },
+    rows: { number },
  }, Grid)) Grid.__tostring = function(s: Grid) return __alloy.show_struct("Grid", (s :: any), { "rows" }) end
 
 do

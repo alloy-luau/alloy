@@ -3,7 +3,7 @@
 export type Id = number
 
 export type Named = {
-name: string,
+    name: string,
 }
 
 export type Pair = { first: Id, second: Id } return {}

@@ -1372,10 +1372,15 @@ impl<'s> Desugar<'s> {
         for (start, end, text) in members {
             // A member on the line of the one before it, as in a body on
             // one line, takes a space before it.
+            // A member on a line of its own keeps its indentation.
+            let line_start = self.src[..*start as usize].rfind('\n').map_or(0, |n| n + 1);
+            let indent = &self.src[line_start..*start as usize];
             let lead = match self.src[cursor as usize..*start as usize].contains('\n') {
-                true => "",
+                true if indent.trim().is_empty() => indent.to_string(),
 
-                false => " ",
+                true => String::new(),
+
+                false => " ".to_string(),
             };
             self.blank_keeping_comments(cursor, *start);
             // A comment after a one-line member keeps a space from it.
@@ -1433,7 +1438,16 @@ impl<'s> Desugar<'s> {
                     let stop = long
                         .or_else(|| gap[i..].find('\n').map(|e| i + e))
                         .unwrap_or(gap.len());
-                    self.copy(at, cursor + stop as u32);
+                    // A comment on a line of its own keeps its indentation.
+                    // A comment after a token takes the space its caller
+                    // writes.
+                    let indent = gap[..i].trim_end_matches([' ', '\t']);
+                    let from = match indent.ends_with('\n') {
+                        true => cursor + indent.len() as u32,
+
+                        false => at,
+                    };
+                    self.copy(from, cursor + stop as u32);
                     i = stop;
                 } else {
                     if gap.as_bytes()[i] == b'\n' {
@@ -4175,7 +4189,7 @@ mod tests {
 
         assert!(
             out.check.contains(
-                "type Fetcher = {\nread fetch: (self: any) -> __alloy.Future<string>,\n}"
+                "type Fetcher = {\n    read fetch: (self: any) -> __alloy.Future<string>,\n}"
             ),
             "{}",
             out.check
@@ -5193,5 +5207,26 @@ mod tests {
             "{}",
             out.ship
         );
+    }
+
+    /// A member of a table type and the comment above it keep the
+    /// indentation of their source line. The build wrote them at
+    /// column 0.
+    #[test]
+    fn a_member_keeps_its_indentation() {
+        let src = "export interface SeatPrompt\n  --- The seat.\n  seat: Seat | VehicleSeat\n  prompt: ProximityPrompt -- the prompt\nend\n\nstruct Car as\n    --- The speed.\n    speed: number\nend\n\nprint(new Car { speed = 1 })\n";
+        let out = crate::compile(src).unwrap();
+
+        for text in [&out.ship, &out.check] {
+            assert!(
+                text.contains("export type SeatPrompt = {\n  --- The seat.\n  seat: Seat | VehicleSeat,\n  prompt: ProximityPrompt, -- the prompt\n}"),
+                "{text}"
+            );
+            assert!(
+                text.contains("\n    --- The speed.\n    speed: number,"),
+                "{text}"
+            );
+            assert_eq!(text.lines().count(), src.lines().count(), "{text}");
+        }
     }
 }

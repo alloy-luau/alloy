@@ -473,12 +473,28 @@ impl Server {
                 if is_alloy_uri(&uri)
                     && let Some(path) = uri_to_path(&uri)
                 {
-                    self.state
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .project_shapes
-                        .borrow_mut()
-                        .take();
+                    // A saved import can open or close a cycle, and the
+                    // files whose cuts change compile again, the saved
+                    // file among them.
+                    let recut: Vec<String> = {
+                        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.project_shapes.borrow_mut().take();
+                        let old = st.type_cuts.borrow_mut().take().unwrap_or_default();
+                        let new = st.project_type_cuts();
+
+                        old.keys()
+                            .chain(new.keys())
+                            .filter(|p| old.get(*p) != new.get(*p))
+                            .map(|p| path_to_uri(p))
+                            .filter(|u| st.docs.contains_key(u))
+                            .collect()
+                    };
+
+                    for doc in recut {
+                        self.resend_doc(&doc);
+                        self.publish(&doc);
+                    }
+
                     self.refresh_importers(&[path]);
                 }
             }

@@ -2047,9 +2047,11 @@ fn data_path(from: &Path, spec: &str) -> Option<PathBuf> {
     Some(joined)
 }
 
-/// The source a relative import of `from` names, among the sources:
-/// `./x` beside it, `../x` above, with `.aly`, `.alx`, or `init.aly`.
-fn resolve_import(from: &Path, path: &str, sources: &[PathBuf]) -> Option<PathBuf> {
+/// The source a relative import of `from` names, as its place in the
+/// index of the sources: `./x` beside it, `../x` above, with `.aly`,
+/// `.alx`, or `init.aly`. The index is a map, so a project with many
+/// files does not scan the list once per import.
+fn resolve_import(from: &Path, path: &str, sources: &HashMap<PathBuf, usize>) -> Option<usize> {
     if !(path.starts_with("./") || path.starts_with("../")) {
         return None;
     }
@@ -2079,18 +2081,28 @@ fn resolve_import(from: &Path, path: &str, sources: &[PathBuf]) -> Option<PathBu
     for ext in ["aly", "alx"] {
         let candidate = joined.with_extension(ext);
 
-        if sources.contains(&candidate) {
-            return Some(candidate);
+        if let Some(&at) = sources.get(&candidate) {
+            return Some(at);
         }
 
-        let init = joined.join(format!("init.{ext}"));
-
-        if sources.contains(&init) {
-            return Some(init);
+        if let Some(&at) = sources.get(&joined.join(format!("init.{ext}"))) {
+            return Some(at);
         }
     }
 
     None
+}
+
+/// Each source's place in the list, by path. A path the list holds
+/// twice keeps its first place.
+fn place_index(sources: &[PathBuf]) -> HashMap<PathBuf, usize> {
+    let mut index = HashMap::with_capacity(sources.len());
+
+    for (i, p) in sources.iter().enumerate() {
+        index.entry(p.clone()).or_insert(i);
+    }
+
+    index
 }
 
 /// The `import type` lines that close a cycle of requires, by source.
@@ -2104,9 +2116,12 @@ pub fn type_cycle_cuts(input: &Path, sources: &[PathBuf]) -> HashMap<PathBuf, Ve
         .iter()
         .map(|p| p.strip_prefix(input).unwrap_or(p).to_path_buf())
         .collect();
+    let index = place_index(&rels);
     // Each edge with its specs, and whether each of its lines is an
-    // `import type { }`.
+    // `import type { }`. `starts` holds the edges out of each source,
+    // so a walk reads each edge once and not the whole list per step.
     let mut edges: Vec<(usize, usize, Vec<String>, bool)> = Vec::new();
+    let mut starts: Vec<Vec<usize>> = vec![Vec::new(); sources.len()];
 
     for (i, path) in sources.iter().enumerate() {
         let Ok(src) = std::fs::read_to_string(path) else {
@@ -2114,21 +2129,22 @@ pub fn type_cycle_cuts(input: &Path, sources: &[PathBuf]) -> HashMap<PathBuf, Ve
         };
 
         for s in alloy_syntax::scan::import_statements(&src) {
-            let Some(to) = resolve_import(&rels[i], &s.spec, &rels)
-                .and_then(|t| rels.iter().position(|r| *r == t))
-            else {
+            let Some(to) = resolve_import(&rels[i], &s.spec, &index) else {
                 continue;
             };
             let words: Vec<&str> = s.text.split_whitespace().take(3).collect();
             let typed = matches!(words[..], ["import", "type", open] if open.starts_with('{'));
 
-            match edges.iter_mut().find(|e| (e.0, e.1) == (i, to)) {
-                Some(e) => {
-                    e.2.push(s.spec);
-                    e.3 &= typed;
+            match starts[i].iter().find(|&&k| edges[k].1 == to) {
+                Some(&k) => {
+                    edges[k].2.push(s.spec);
+                    edges[k].3 &= typed;
                 }
 
-                None => edges.push((i, to, vec![s.spec], typed)),
+                None => {
+                    starts[i].push(edges.len());
+                    edges.push((i, to, vec![s.spec], typed));
+                }
             }
         }
     }
@@ -2159,13 +2175,7 @@ pub fn type_cycle_cuts(input: &Path, sources: &[PathBuf]) -> HashMap<PathBuf, Ve
                 continue;
             }
 
-            stack.extend(
-                edges
-                    .iter()
-                    .zip(&live)
-                    .filter(|(e, on)| **on && e.0 == n)
-                    .map(|(e, _)| e.1),
-            );
+            stack.extend(starts[n].iter().filter(|&&e| live[e]).map(|&e| edges[e].1));
         }
 
         match back {
@@ -2245,13 +2255,12 @@ pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync)
 /// closes no cycle.
 fn circular_imports(imports: &[(PathBuf, Vec<crate::ImportRef>)]) -> Vec<(PathBuf, Lint)> {
     let sources: Vec<PathBuf> = imports.iter().map(|(p, _)| p.clone()).collect();
+    let index = place_index(&sources);
     let mut edges: Vec<(usize, &crate::ImportRef, usize)> = Vec::new();
 
     for (i, (from, list)) in imports.iter().enumerate() {
         for im in list.iter().filter(|im| im.runs) {
-            if let Some(to) = resolve_import(from, &im.path, &sources)
-                && let Some(j) = sources.iter().position(|s| *s == to)
-            {
+            if let Some(j) = resolve_import(from, &im.path, &index) {
                 edges.push((i, im, j));
             }
         }

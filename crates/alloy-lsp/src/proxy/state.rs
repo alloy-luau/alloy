@@ -21,6 +21,10 @@ pub(crate) struct Pending {
 /// An `alloy.toml` and the path it was read from.
 pub(crate) type Project = std::sync::Arc<(PathBuf, Config)>;
 
+/// The specs of the `import type` lines a source cuts, by source. See
+/// `alloy::build::type_cycle_cuts`.
+pub(crate) type TypeCuts = HashMap<PathBuf, Vec<String>>;
+
 /// A question the server asked the editor.
 pub(crate) enum Asked {
     /// Apply this workspace edit if the answer is the update action.
@@ -58,6 +62,10 @@ pub(crate) struct State {
     /// derives, as `alloy build` feeds every file: a remote packs a
     /// struct another file declares, and a derive reaches its importer.
     pub(crate) project_shapes: std::cell::RefCell<Option<Arc<Vec<alloy::StructShape>>>>,
+    /// The `import type` lines that close a cycle of requires, by
+    /// source, as `alloy build` cuts them. The scan reads every source,
+    /// so the answer is remembered until a save or a pass over the disk.
+    pub(crate) type_cuts: std::cell::RefCell<Option<Arc<TypeCuts>>>,
     /// The ingots of the root's alloy.toml, started at workspace open
     /// and again when the file changes.
     pub(crate) ingots: Option<std::sync::Arc<alloy::ingot::Ingots>>,
@@ -169,6 +177,7 @@ impl State {
         self.luau_configs.borrow_mut().clear();
         self.project.borrow_mut().take();
         self.project_shapes.borrow_mut().take();
+        self.type_cuts.borrow_mut().take();
     }
 
     /// The project's `impl` index, the one `alloy build` feeds every
@@ -210,6 +219,25 @@ impl State {
         let base = self.root.clone().unwrap_or_default();
         let held = Arc::new(alloy::build::struct_shapes(&self.project_sources(), &base, &[]).0);
         *self.project_shapes.borrow_mut() = Some(Arc::clone(&held));
+
+        held
+    }
+
+    /// The specs of the `import type` lines that close a cycle of
+    /// requires, by source. The check artifact requires nothing for
+    /// them, as in `alloy flux`, so luau-lsp reports no cycle. The scan
+    /// reads the disk, so a save is what changes the answer.
+    pub(crate) fn project_type_cuts(&self) -> Arc<TypeCuts> {
+        if let Some(held) = self.type_cuts.borrow().as_ref() {
+            return Arc::clone(held);
+        }
+
+        let root = self.root.clone().unwrap_or_default();
+        let held = Arc::new(alloy::build::type_cycle_cuts(
+            &root,
+            &self.project_sources(),
+        ));
+        *self.type_cuts.borrow_mut() = Some(Arc::clone(&held));
 
         held
     }
@@ -733,6 +761,11 @@ impl State {
         options.foreign_impls = project.methods.clone();
         options.foreign_privates = project.privates.clone();
         options.shapes = self.project_shapes().to_vec();
+        options.type_cuts = self
+            .project_type_cuts()
+            .get(&path)
+            .cloned()
+            .unwrap_or_default();
         options.new_solver = !self.old_solver;
 
         (options, jsx)

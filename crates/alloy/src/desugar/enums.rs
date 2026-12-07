@@ -1522,6 +1522,10 @@ impl<'s> Desugar<'s> {
                             format!(
                                 "`{vname}` names a value, and a bare name in a pattern binds a new one that takes every value; bind a lowercase name"
                             )
+                        } else if vname == "None" {
+                            // The desugar does not know the type of the head, so a bare
+                            // `None` cannot choose between the std value and a variant.
+                            "`None` is no variant of an enum in scope, and a bare name in a pattern binds a new one that takes every value; import the enum that declares it, or test for the std value in a guard: `case v where v == None`".to_string()
                         } else if is_screaming(&vname) {
                             format!(
                                 "`{vname}` is written as a constant's name, and a bare name in a pattern binds a new one that takes every value; bind a lowercase name{guard}"

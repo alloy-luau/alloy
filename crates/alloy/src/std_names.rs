@@ -22,7 +22,7 @@ pub const MODULES: &[(&str, &[&str])] = &[
     (
         "collections",
         &[
-            "HashMap", "Set", "BitSet", "Queue", "Heap", "Array", "Symbol",
+            "HashMap", "Set", "BitSet", "Queue", "Heap", "Array", "Symbol", "None",
         ],
     ),
     ("iter", &["Iter"]),
@@ -135,9 +135,9 @@ pub fn names_in(module: &str) -> Option<Vec<&'static str>> {
 /// operator writes it, so a file reaches it with no import under every
 /// `[std] globals`. `async` returns a `Future`, `try` a `Result` of `Ok`
 /// and `Err`, `[ ]` builds an `Array`, and `==`, `<`, `+`, and `tostring`
-/// call the traits.
+/// call the traits. `None` stands beside nil as a value of the language.
 pub fn owned(name: &str) -> bool {
-    matches!(name, "Future" | "Result" | "Ok" | "Err" | "Array")
+    matches!(name, "Future" | "Result" | "Ok" | "Err" | "Array" | "None")
         || module_of(name) == Some("traits")
 }
 

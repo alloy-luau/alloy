@@ -555,6 +555,27 @@ async do
 end
 ```
 
+Use `None` for "empty" in a table: a patch that clears a field, or a cache that holds a nil answer. A nil there deletes the key. `None` needs no import. `??`, `?.`, and `!` test for nil alone. The flag is `AlloyExperimentalNoneValue`.
+
+```alloy
+local cache: { [string]: number | None } = {}
+
+local function lookup(key: string): number?
+    return if key == "" then nil else #key
+end
+
+local function cached(key: string): number?
+    local hit = cache[key]
+    if hit == nil then
+        hit = lookup(key) ?? None
+        cache[key] = hit
+    end
+    return if hit == None then nil else hit
+end
+
+print(cached("sword"), cached(""))
+```
+
 Use `Net` for an HTTP request, not `HttpService:RequestAsync`. A request gives a `Future` of a `Result`. The flag is `AlloyExperimentalNetLibrary`.
 
 ```alloy

@@ -2004,6 +2004,7 @@ pub const TYPE_SIGNATURES: &[(&str, &str)] = &[
     ("R15Character", "R15Character"),
     ("R6Character", "R6Character"),
     ("Symbol", "Symbol"),
+    ("None", "None"),
     ("Signal", "Signal<T...>"),
     ("Partial", "Partial<T>"),
     ("Readonly", "Readonly<T>"),

@@ -326,6 +326,7 @@ impl<'a> Parser<'a> {
                             | "Heap"
                             | "Scope"
                             | "Iter"
+                            | "None"
                             | "R15Character"
                             | "R6Character"
                             | "NetClient"

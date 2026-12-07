@@ -1277,6 +1277,12 @@ fn a_private_member_read_from_outside_is_an_error_and_a_lint() {
     .unwrap();
     // The doc's own example, plus a read and a call from outside.
     let src = "struct Counter as\n    read name: string,\n    private count: number = 0,\nend\n\nimpl Counter as\n    function bump(self): number\n        self.count += 1\n        return self.count\n    end\n\n    private function reset(self)\n        self.count = 0\n    end\nend\n\nfunction useIt()\n    local c = new Counter { name = \"hits\" }\n    c:reset()\n    print(c.count)\nend\n";
+    // A private method whose `self` names the struct reads the full view
+    // too. The written `self: Probe` named the public view, so flux
+    // reported `count` as private inside its own impl.
+    let src = format!(
+        "{src}\nstruct Probe as\n    private count: number = 0,\nend\n\nimpl Probe as\n    private function bump(self: Probe): ()\n        self.count += 1\n    end\n\n    function go(self: Probe): ()\n        self:bump()\n    end\nend\n"
+    );
     std::fs::write(dir.join("src/c.aly"), src).unwrap();
 
     let config = alloy::config::Config::load(&dir.join("alloy.toml")).unwrap();

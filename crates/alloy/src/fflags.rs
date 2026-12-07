@@ -183,7 +183,7 @@ pub const NEWTYPE_SYNTAX: Flag = Flag {
 
 pub const NONE_VALUE: Flag = Flag {
     name: "AlloyExperimentalNoneValue",
-    doc: "`None` from the std: a value that says \"empty\" where nil cannot stand. A table keeps a key set to `None`, an array with a `None` in it has no hole, and a patch can say \"clear this field\" apart from \"leave it\". `x == None` narrows the type, and `case None then` tests for it in a `match`. `??`, `?.`, and `!` still test for nil alone. With this flag off, a use of `None` reports.",
+    doc: "`None` from the std: a value that says \"empty\" where nil cannot stand. A table keeps a key set to `None`, an array with a `None` in it has no hole, and a patch can say \"clear this field\" apart from \"leave it\". `x == None` narrows the type, and `case v where v == None` tests for it in a `match`. `??`, `?.`, and `!` still test for nil alone. With this flag off, a use of `None` reports.",
 };
 
 /// Every flag this version of the compiler reads.

@@ -48,8 +48,8 @@ fn run(name: &str, ship: &str) -> Option<String> {
 }
 
 #[test]
-fn none_stays_in_a_table_and_a_match_tests_for_it() {
-    let src = "local function show(v: number | None) -> string\n    return match v with\n        case None then \"empty\"\n        default \"full\"\n    end\nend\n\nlocal patch = { level = None }\nprint(show(patch.level), show(3), patch.level == nil)\n";
+fn none_stays_in_a_table_and_a_guard_tests_for_it() {
+    let src = "local function show(v: number | None) -> string\n    return match v with\n        case n where n == None then \"empty\"\n        default \"full\"\n    end\nend\n\nlocal patch = { level = None }\nprint(show(patch.level), show(3), patch.level == nil)\n";
     let out = compiled(src, FLAG);
 
     assert!(messages(&out).is_empty(), "{:?}", messages(&out));
@@ -67,6 +67,20 @@ fn none_stays_in_a_table_and_a_match_tests_for_it() {
         messages(&off)
     );
     assert!(!messages(&off).is_empty());
+}
+
+/// The desugar does not know the type of the head, so a bare `None` names a
+/// variant and never the std value.
+#[test]
+fn a_bare_none_pattern_names_a_variant() {
+    let src = "local function f(x: number | None) -> number\n    return match x with\n        case None then 0\n        default 1\n    end\nend\nprint(f)\n";
+    let out = compiled(src, FLAG);
+    let found = messages(&out);
+
+    assert!(
+        found.iter().any(|m| m.contains("case v where v == None")),
+        "{found:?}"
+    );
 }
 
 #[test]

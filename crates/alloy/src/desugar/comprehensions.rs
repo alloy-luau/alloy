@@ -46,10 +46,6 @@ impl<'s> Desugar<'s> {
 
         if !self.is_order(*op)
             || !matches!(lhs.as_ref(), Expr::Binary { op, .. } if self.is_order(*op))
-            || self
-                .angle_spans
-                .iter()
-                .any(|a| a.start <= op.start && op.end <= a.end)
         {
             return None;
         }
@@ -61,6 +57,16 @@ impl<'s> Desugar<'s> {
         while let Expr::Binary { op, lhs, rhs, .. } = at
             && self.is_order(*op)
         {
+            // `id<number>(5) < 10` parses as `((id < number) > 5) < 10`,
+            // so an operator of the angles can sit below the top one.
+            if self
+                .angle_spans
+                .iter()
+                .any(|a| a.start <= op.start && op.end <= a.end)
+            {
+                return None;
+            }
+
             operands.push(rhs.as_ref());
             ops.push(*op);
             at = lhs;

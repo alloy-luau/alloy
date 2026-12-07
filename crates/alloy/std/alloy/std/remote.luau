@@ -4,6 +4,7 @@
 -- requires this file and exports its names.
 
 local core = require("./core")
+local Signal = require("./signal").Signal
 local task_lib = core.__internal.task_lib
 local Future, Array = core.Future, core.Array
 
@@ -121,6 +122,7 @@ export type Remote = {
 	once: (handler: (...any) -> ...any) -> any,
 	on_ratelimited: (handler: (...any) -> ...any) -> any,
 	wait: () -> Future<any, ...any>,
+	collect: () -> ((...any) -> ...any, any),
 }
 
 -- ---------------------------------------------------------------------------
@@ -908,6 +910,12 @@ function alloy.remote(spec: any): Remote
 			end
 			remote.call = answer
 			remote.wait = answer
+			-- No event arrives outside Roblox, so the drain stays empty.
+			local collected = record("collect")
+			remote.collect = function()
+				collected()
+				return function() end, { Connected = false, Disconnect = function() end }
+			end
 
 			return
 		end
@@ -1055,6 +1063,19 @@ function alloy.remote(spec: any): Remote
 				coroutine.yield()
 				return table.unpack(packed, 1, packed.n)
 			end)
+		end
+
+		--- The events since the last drain, in order, as `Signal.collect`
+		--- gives them, plus the connection that feeds the queue.
+		function remote.collect()
+			if is_function then
+				error(`{spec.name}: a remote function has no events to collect`, 2)
+			end
+			return Signal.collect({
+				Connect = function(_, handler)
+					return remote.on(handler)
+				end,
+			})
 		end
 	end
 

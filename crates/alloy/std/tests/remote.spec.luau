@@ -31,6 +31,14 @@ describe("remote", function()
 		expect(remote.calls[2].args[1]).toBe(2)
 	end)
 
+	it("records a collect, whose drain stays empty outside Roblox", function()
+		local remote = ping()
+		local drain, connection = remote.collect()
+		expect(remote.calls[1].name).toBe("collect")
+		expect(drain()).toBe(nil)
+		connection:Disconnect()
+	end)
+
 	it("raises at the fire when a value does not fit its width", function()
 		local heal = alloy.remote({
 			name = "Heal",
@@ -217,5 +225,42 @@ describe("remote on a server", function()
 		leave_world()
 		expect(first).toBe(1)
 		expect(second).toBe(2)
+	end)
+
+	it("collect drains the events in order, then stops at its disconnect", function()
+		server_world()
+		local remote = event("Collected", {})
+		local drain, connection = remote.collect()
+		local a, b = { Name = "a" }, { Name = "b" }
+		remote.instance.deliver(a, 1)
+		remote.instance.deliver(b, 2)
+		local seen = {}
+		for player, n in drain do
+			table.insert(seen, `{player.Name}{n}`)
+		end
+		expect(table.concat(seen, " ")).toBe("a1 b2")
+		-- A drained queue gives nothing until the next event.
+		expect(drain()).toBe(nil)
+		connection:Disconnect()
+		remote.instance.deliver(a, 3)
+		leave_world()
+		expect(drain()).toBe(nil)
+	end)
+
+	it("collect refuses a remote function", function()
+		server_world()
+		local ask = alloy.remote({
+			name = "Ask",
+			kind = "function",
+			from_client = true,
+			from_server = false,
+			params = {},
+			defaults = {},
+			attrs = {},
+		})
+		local ok, message = pcall(ask.collect)
+		leave_world()
+		expect(ok).toBe(false)
+		expect(string.find(message, "no events to collect", 1, true) ~= nil).toBe(true)
 	end)
 end)

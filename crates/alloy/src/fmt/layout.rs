@@ -616,16 +616,25 @@ impl<'s> Formatter<'s> {
             let mut depth = 0i32;
             let mut marks = Vec::new();
             // `<<` is a bracket group, and a group that broke holds
-            // newlines. A plain `<` still ends at the line.
+            // newlines. A plain `<` still ends at the line, but not in a
+            // bracket inside it: `Map<K, {` breaks its table when the line
+            // runs past the width, and the next run must read it again.
             let group = it.is("<<");
+            let mut nest = 0i32;
 
             for (j, t) in self.items.iter().enumerate().skip(i) {
-                if (t.newlines_before > 0 && j != i && !group)
+                if (t.newlines_before > 0 && j != i && !group && nest <= 0)
                     || t.is("then")
                     || t.is("do")
                     || (t.is("=") && depth == 0)
                 {
                     break;
+                }
+
+                if t.is("(") || t.is("{") || t.is("[") {
+                    nest += 1;
+                } else if t.is(")") || t.is("}") || t.is("]") {
+                    nest -= 1;
                 }
 
                 if t.is("<") || t.is("<<") {
@@ -681,6 +690,9 @@ impl<'s> Formatter<'s> {
         // The open parameter bars of a lambda. A comma between them, as
         // in `|a, b| a + b`, separates no elements of the group either.
         let mut bars = 0usize;
+        // The head of a comprehension. A comma between its `for` and its
+        // `in`, as in `[x for _, x in t]`, separates no elements either.
+        let mut head = false;
 
         while *pos < self.items.len() {
             let it = &self.items[*pos];
@@ -688,11 +700,18 @@ impl<'s> Formatter<'s> {
             if !it.is_comment() {
                 bars += usize::from(self.lambda_open.contains(&it.start));
                 bars = bars.saturating_sub(usize::from(self.lambda_close.contains(&it.start)));
+
+                if block_depth <= 0 {
+                    head = (head || it.is("for")) && !it.is("in") && !it.is("do");
+                }
             }
 
             if until.is_some() && !it.is_comment() {
-                let separator =
-                    (it.is(",") || it.is(";")) && block_depth <= 0 && angle == 0 && bars == 0;
+                let separator = (it.is(",") || it.is(";"))
+                    && block_depth <= 0
+                    && angle == 0
+                    && bars == 0
+                    && !head;
 
                 if separator || Some(it.text.as_str()) == until {
                     return out;

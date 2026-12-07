@@ -3038,6 +3038,11 @@ fn expr_needs_desugar(e: &Expr) -> bool {
 
         Expr::Function { body, .. } if function_needs_rewrite(body) => return true,
 
+        // `a :: B :: C` takes parentheses; see `expr_node`.
+        Expr::TypeAssert { expr, .. } if matches!(expr.as_ref(), Expr::TypeAssert { .. }) => {
+            return true;
+        }
+
         Expr::Table { fields, .. } if fields.iter().any(|f| matches!(f, TableField::Spread(_))) => {
             return true;
         }

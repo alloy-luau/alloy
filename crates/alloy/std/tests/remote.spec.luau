@@ -116,6 +116,9 @@ local function server_world()
 			IsServer = function()
 				return true
 			end,
+			IsRunning = function()
+				return true
+			end,
 		},
 		ReplicatedStorage = new_instance("ReplicatedStorage"),
 		Players = {
@@ -262,5 +265,205 @@ describe("remote on a server", function()
 		leave_world()
 		expect(ok).toBe(false)
 		expect(string.find(message, "no events to collect", 1, true) ~= nil).toBe(true)
+	end)
+end)
+
+describe("remote on a running server", function()
+	it("makes the instance when the module loads, before any read", function()
+		server_world()
+		event("Early", {})
+		local folder = game:GetService("ReplicatedStorage"):FindFirstChild("AlloyRemotes")
+		leave_world()
+		expect(folder:FindFirstChild("Early").ClassName).toBe("RemoteEvent")
+	end)
+
+	it("makes nothing at load in edit mode", function()
+		server_world()
+		game:GetService("RunService").IsRunning = function()
+			return false
+		end
+		event("Edit", {})
+		local folder = game:GetService("ReplicatedStorage"):FindFirstChild("AlloyRemotes")
+		leave_world()
+		expect(folder).toBe(nil)
+	end)
+end)
+
+-- A client whose remote instance replicates late. `WaitForChild` raises
+-- in a thread that cannot yield, as Roblox does inside `__index`, and
+-- else parks the thread until `appear` parents the child.
+local function client_world()
+	local parked = {}
+	local function new_instance(class, name)
+		local self = { ClassName = class, Name = name, kids = {}, sent = {} }
+		function self:FindFirstChild(child)
+			return self.kids[child]
+		end
+		function self:WaitForChild(child)
+			if not coroutine.isyieldable() then
+				error("WaitForChild in a thread that cannot yield")
+			end
+			if self.kids[child] == nil then
+				table.insert(parked, { parent = self, name = child, thread = coroutine.running() })
+				coroutine.yield()
+			end
+			return self.kids[child]
+		end
+		local connections = {}
+		self.OnClientEvent = {
+			Connect = function(_, fn)
+				table.insert(connections, fn)
+				return {
+					Disconnect = function()
+						table.remove(connections, table.find(connections, fn))
+					end,
+				}
+			end,
+		}
+		self.connections = connections
+		function self.deliver(...)
+			for _, fn in table.clone(connections) do
+				fn(...)
+			end
+		end
+		function self:FireServer(...)
+			table.insert(self.sent, (...))
+		end
+		function self:InvokeServer(n)
+			return n * 2
+		end
+		return self
+	end
+	local storage = new_instance("ReplicatedStorage", "ReplicatedStorage")
+	local services = {
+		RunService = {
+			IsServer = function()
+				return false
+			end,
+			IsRunning = function()
+				return true
+			end,
+		},
+		ReplicatedStorage = storage,
+	}
+	_G.game = {
+		GetService = function(_, name)
+			return services[name]
+		end,
+	}
+	-- What the server does: parents the instance, which wakes each thread
+	-- that waits for it.
+	local function parent(child, to)
+		to.kids[child.Name] = child
+		for i = #parked, 1, -1 do
+			local p = parked[i]
+			if p.parent == to and p.name == child.Name then
+				table.remove(parked, i)
+				coroutine.resume(p.thread)
+			end
+		end
+	end
+	return function(name, class)
+		local folder = storage.kids.AlloyRemotes
+		if folder == nil then
+			folder = new_instance("Folder", "AlloyRemotes")
+			parent(folder, storage)
+		end
+		local inst = new_instance(class or "RemoteEvent", name)
+		parent(inst, folder)
+		return inst
+	end
+end
+
+local function down(name)
+	return alloy.remote({
+		name = name,
+		kind = "event",
+		from_client = false,
+		from_server = true,
+		params = { "n" },
+		defaults = {},
+		attrs = {},
+	})
+end
+
+describe("remote on a client", function()
+	it("binds in __index without a wait, and connects when the instance appears", function()
+		local appear = client_world()
+		local remote = down("Late")
+		local seen = {}
+		local connection = remote.on(function(n)
+			table.insert(seen, n)
+		end)
+		expect(remote.instance).toBe(nil)
+		local inst = appear("Late")
+		expect(remote.instance).toBe(inst)
+		inst.deliver(1)
+		inst.deliver(2)
+		connection:Disconnect()
+		inst.deliver(3)
+		leave_world()
+		expect(table.concat(seen, " ")).toBe("1 2")
+	end)
+
+	it("sends the fires made before the instance appears, in order", function()
+		local appear = client_world()
+		local remote = event("Queued", {})
+		remote.fire(1)
+		remote.fire(2)
+		local inst = appear("Queued")
+		remote.fire(3)
+		leave_world()
+		expect(table.concat(inst.sent, " ")).toBe("1 2 3")
+	end)
+
+	it("does not connect a handler disconnected before the instance appears", function()
+		local appear = client_world()
+		local remote = down("Dropped")
+		remote.on(function() end):Disconnect()
+		local inst = appear("Dropped")
+		leave_world()
+		expect(#inst.connections).toBe(0)
+	end)
+
+	it("collect drains the events that come after the instance appears", function()
+		local appear = client_world()
+		local remote = down("ClientCollected")
+		local drain = remote.collect()
+		local inst = appear("ClientCollected")
+		inst.deliver(1)
+		inst.deliver(2)
+		leave_world()
+		expect(drain()).toBe(1)
+		expect(drain()).toBe(2)
+		expect(drain()).toBe(nil)
+	end)
+
+	it("a call waits for the instance, then settles with the answer", function()
+		local appear = client_world()
+		local double = alloy.remote({
+			name = "Double",
+			kind = "function",
+			from_client = true,
+			from_server = false,
+			params = { "n" },
+			defaults = {},
+			attrs = {},
+		})
+		local answer = double.call(4)
+		expect(answer.value).toBe(nil)
+		appear("Double", "RemoteFunction")
+		leave_world()
+		expect(answer.value).toBe(8)
+	end)
+
+	it("binds at once when the instance is already there", function()
+		local appear = client_world()
+		local inst = appear("Present")
+		local remote = event("Present", {})
+		expect(remote.instance).toBe(inst)
+		remote.fire(5)
+		leave_world()
+		expect(inst.sent[1]).toBe(5)
 	end)
 end)

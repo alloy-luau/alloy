@@ -33,6 +33,7 @@ pub mod roblox_classes;
 pub mod roblox_props;
 pub mod roblox_services;
 pub mod rojo;
+pub mod runtime;
 pub mod schema;
 /// The fold that turns the checker's printed types back into the names
 /// the source wrote. The CLI and the language server both read it, so
@@ -149,10 +150,6 @@ impl CompileError {
 pub fn compile(src: &str) -> Result<Output, CompileError> {
     compile_with(src, &EmitOptions::default())
 }
-
-/// The runtime module, shipped with the compiler. The build writes it to
-/// the output root so the emitted `require` resolves.
-pub const RUNTIME: &str = include_str!("../std/alloy.luau");
 
 /// The engine doubles `alloy test` loads before a spec; see
 /// `std/shim.luau`.

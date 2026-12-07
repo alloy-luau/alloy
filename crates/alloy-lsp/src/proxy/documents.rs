@@ -151,10 +151,17 @@ impl State {
     /// Writes the runtime into the mirror under `dir` once, so the
     /// `require` of a file there resolves for the child.
     pub(crate) fn ensure_runtime(&self, dir: &Path) {
-        let real = dir.join("alloy.luau");
+        if !self
+            .runtimes
+            .borrow_mut()
+            .insert(alloy::runtime::main_file(dir))
+        {
+            return;
+        }
 
-        if self.runtimes.borrow_mut().insert(real.clone()) {
-            self.write_mirror(&real, alloy::RUNTIME);
+        for (real, text) in alloy::runtime::files(dir) {
+            self.runtimes.borrow_mut().insert(real.clone());
+            self.write_mirror(&real, text);
         }
     }
 
@@ -793,17 +800,19 @@ impl Server {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // The runtime goes where the build puts it, the place the
             // mirror's `alloy` alias names.
-            let real = normalize(
-                &out.clone()
-                    .unwrap_or_else(|| root.clone())
-                    .join("alloy.luau"),
-            );
-            st.runtimes.borrow_mut().insert(real.clone());
-            st.write_mirror(&real, alloy::RUNTIME);
-            let uri = st.child_uri(&path_to_uri(&real));
-            st.runtime_uri = Some(uri.clone());
+            let dir = normalize(&out.clone().unwrap_or_else(|| root.clone()));
 
-            uri
+            for (real, text) in alloy::runtime::files(&dir) {
+                st.runtimes.borrow_mut().insert(real.clone());
+                st.write_mirror(&real, text);
+            }
+
+            // The child reports on each module of the runtime, and none
+            // of them is the reader's file.
+            let folder = st.child_uri(&path_to_uri(&dir.join(alloy::runtime::DIR)));
+            st.runtime_uri = Some(format!("{folder}/"));
+
+            st.child_uri(&path_to_uri(&alloy::runtime::main_file(&dir)))
         };
         self.to_child(&json!({
             "jsonrpc": "2.0",
@@ -813,7 +822,7 @@ impl Server {
                     "uri": runtime,
                     "languageId": "luau",
                     "version": 0,
-                    "text": alloy::RUNTIME
+                    "text": alloy::runtime::FILES[0].1
                 }
             }
         }));
@@ -1598,15 +1607,18 @@ impl State {
     /// since no offer of the child found its file (alloy-luau/alloy#92).
     /// A project file names the build's output, and the module the
     /// author imports is the source under `[build] in`.
-    pub(crate) fn instance_mounts(&self) -> Vec<(String, PathBuf)> {
+    ///
+    /// The second value is the instance path of the runtime. A module
+    /// at or under that path is the compiler's own.
+    pub(crate) fn instance_tree(&self) -> (Vec<(String, PathBuf)>, Vec<String>) {
         let Some(root) = self.root.as_deref() else {
-            return Vec::new();
+            return Default::default();
         };
         let Some(path) = Config::find_within(root, root) else {
-            return Vec::new();
+            return Default::default();
         };
         let Ok(config) = Config::load(&path) else {
-            return Vec::new();
+            return Default::default();
         };
         let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let tree = alloy::project::Tree::load(&base, &config);
@@ -1628,7 +1640,7 @@ impl State {
             .collect();
         out.sort_by_key(|(i, _)| std::cmp::Reverse(i.len()));
 
-        out
+        (out, tree.runtime)
     }
 }
 
@@ -2377,12 +2389,12 @@ pub(crate) fn mirrored_sourcemap(
             .to_string_lossy()
             .replace('\\', "/")
     };
-    let runtime_out = out.map(|o| rel(&o.join("alloy.luau")));
-    let runtime_in = rel(&input.join("alloy.luau"));
+    let runtime_out = out.map(|o| format!("{}/", rel(&o.join(alloy::runtime::DIR))));
+    let runtime_in = format!("{}/", rel(&input.join(alloy::runtime::DIR)));
 
     alloy::project::map_sourcemap(text, &|s| {
-        if runtime_out.as_deref() == Some(s) {
-            return runtime_in.clone();
+        if let Some(module) = runtime_out.as_deref().and_then(|o| s.strip_prefix(o)) {
+            return format!("{runtime_in}{module}");
         }
 
         alloy::project::luau_script_path(s)

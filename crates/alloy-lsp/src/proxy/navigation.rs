@@ -4337,3 +4337,66 @@ fn member_uses(src: &str, holders: &[String], name: &str) -> Vec<(usize, usize)>
 
     out
 }
+
+impl State {
+    /// Moves a definition out of the main module of the runtime. That
+    /// module exports each name of the std and declares none, so the
+    /// child lands on `export type Result<T, E> = core.Result<T, E>`.
+    /// The reader means the declaration in the module the line names.
+    pub(crate) fn follow_runtime_exports(&self, result: &mut Value) {
+        let locations: Vec<&mut Value> = match result {
+            Value::Array(list) => list.iter_mut().collect(),
+
+            Value::Object(_) => vec![result],
+
+            _ => return,
+        };
+
+        for location in locations {
+            // A `Location` holds `uri` and `range`; a `LocationLink`
+            // holds the target under two more names.
+            let (uri_key, range_keys): (&str, &[&str]) = match location.get("targetUri") {
+                Some(_) => ("targetUri", &["targetRange", "targetSelectionRange"]),
+
+                None => ("uri", &["range"]),
+            };
+            let Some(main) = location
+                .get(uri_key)
+                .and_then(Value::as_str)
+                .and_then(uri_to_path)
+                .map(|p| normalize(&p))
+            else {
+                continue;
+            };
+
+            if main
+                .file_name()
+                .is_none_or(|n| n != alloy::runtime::FILES[0].0)
+                || !self.runtimes.borrow().contains(&main)
+            {
+                continue;
+            }
+
+            let Some((rel, line, len)) = location
+                .pointer(&format!("/{}/start/line", range_keys[0]))
+                .and_then(Value::as_u64)
+                .and_then(|line| alloy::runtime::declaration_of_export(line as usize))
+            else {
+                continue;
+            };
+            let Some(folder) = main.parent() else {
+                continue;
+            };
+            let range = json!({
+                "start": { "line": line, "character": 0 },
+                "end": { "line": line, "character": len },
+            });
+
+            location[uri_key] = json!(path_to_uri(&folder.join(rel)));
+
+            for key in range_keys {
+                location[*key] = range.clone();
+            }
+        }
+    }
+}

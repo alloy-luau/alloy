@@ -313,7 +313,7 @@ pub const TABLES: &[Table] = &[
                 "out",
                 STR,
                 r#""build""#,
-                "The output root. The tree under `in` is mirrored under it, and the runtime is written beside it as `alloy.luau`.",
+                "The output root. The tree under `in` is mirrored under it, and the runtime is written under it as the folder `alloy`.",
             ),
             key(
                 "exclude",
@@ -348,7 +348,7 @@ pub const TABLES: &[Table] = &[
             unset(
                 "std_require",
                 STR,
-                "The string emitted code passes to `require` for the runtime. Unset means a relative path to the `alloy.luau` the build writes, or the runtime's instance path when the tree holds the file.",
+                "The string emitted code passes to `require` for the runtime. Unset means a relative path to the `alloy` folder the build writes, or the runtime's instance path when the tree holds the file.",
             ),
             unset(
                 "erase_type_imports",
@@ -785,7 +785,7 @@ pub const TABLES: &[Table] = &[
             unset(
                 "runtime",
                 STR,
-                "Where `alloy.luau` lands, as `@game/Service/Folder`. Emitted code requires it by an instance path. Unset means the place the tree already gives it, then `alloy` inside the node that mounts `[build] out` or `[build] in`, then `@game/ReplicatedStorage/Alloy`.",
+                "Where the runtime lands, as `@game/Service/Folder`. Emitted code requires it by an instance path. Unset means the place the tree already gives it, then `alloy` inside the node that mounts `[build] out` or `[build] in`, then `@game/ReplicatedStorage/Alloy`.",
             ),
             key(
                 "source_of_truth",

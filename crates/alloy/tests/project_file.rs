@@ -16,7 +16,7 @@ const PROJECT_JSON: &str = r#"{
     "$className": "DataModel",
     "ReplicatedStorage": {
       "$className": "ReplicatedStorage",
-      "Alloy": { "$path": "build/alloy.luau" },
+      "Alloy": { "$path": "build/alloy" },
       "Packages": { "$path": "packages/roblox" },
       "Shared": { "$path": "src/shared" }
     },
@@ -265,7 +265,7 @@ fn the_build_project_points_at_the_output() {
     );
     assert_eq!(
         built["tree"]["ReplicatedStorage"]["Alloy"]["$path"],
-        "../build/alloy.luau"
+        "../build/alloy"
     );
 
     let _ = fs::remove_dir_all(&dir);

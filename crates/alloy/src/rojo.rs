@@ -174,6 +174,13 @@ impl ProjectFile {
         out
     }
 
+    /// The place of the node that mounts the runtime of the output root
+    /// `out`: the folder, or the file the runtime was.
+    pub fn runtime_place(&self, out: &Path) -> Option<Vec<String>> {
+        self.place_of(&out.join(crate::runtime::DIR))
+            .or_else(|| self.place_of(&out.join(crate::runtime::LEGACY_FILE)))
+    }
+
     /// The instance path of the node that mounts `disk`, when the tree
     /// has one.
     pub fn place_of(&self, disk: &Path) -> Option<Vec<String>> {
@@ -225,6 +232,11 @@ impl ProjectFile {
                         continue;
                     };
                     let shown = match disk.strip_prefix(input) {
+                        // A node from before the runtime was a folder.
+                        _ if disk == out.join(crate::runtime::LEGACY_FILE) => {
+                            out.join(crate::runtime::DIR)
+                        }
+
                         Ok(rest) if root.join(&disk).is_dir() => out.join(rest),
 
                         Ok(rest) => out.join(written_by_build(rest)),
@@ -270,11 +282,11 @@ impl ProjectFile {
 
         // A node that mounts the output folder, or the input folder,
         // which this tree points at the output, carries the runtime.
-        let carried = self.place_of(&out.join("alloy.luau")).is_some()
+        let carried = self.runtime_place(out).is_some()
             || crate::project::carries_runtime(&self.mounts(), &[out, input], runtime);
 
         if !runtime.is_empty() && !carried {
-            let path = crate::project::from_base(root, base, &out.join("alloy.luau"));
+            let path = crate::project::from_base(root, base, &out.join(crate::runtime::DIR));
             crate::project::insert(&mut tree, runtime, serde_json::json!({ "$path": path }));
         }
 
@@ -291,22 +303,17 @@ impl ProjectFile {
         runtime: &[String],
         out: &Path,
     ) -> std::io::Result<Value> {
-        let mut game = self.map_node(root, mirror, "game", &self.tree)?;
+        let mut game = self.map_node(root, mirror, out, "game", &self.tree)?;
         game.insert("name".into(), Value::String("game".into()));
 
         if game.get("className").and_then(Value::as_str) == Some("Folder") {
             game.insert("className".into(), Value::String("DataModel".into()));
         }
 
-        if !runtime.is_empty() && self.place_of(&out.join("alloy.luau")).is_none() {
-            let file = out.join("alloy.luau").to_string_lossy().replace('\\', "/");
-            let mut n = crate::project::node(
-                runtime.last().map(String::as_str).unwrap_or("Alloy"),
-                "ModuleScript",
-                Some(file),
-            );
-            n.insert("children".into(), serde_json::json!([]));
-            place_in(&mut game, runtime, n);
+        if !runtime.is_empty() && self.runtime_place(out).is_none() {
+            let name = runtime.last().map(String::as_str).unwrap_or("Alloy");
+
+            place_in(&mut game, runtime, crate::project::runtime_node(name, out));
         }
 
         Ok(Value::Object(game))
@@ -319,6 +326,7 @@ impl ProjectFile {
         &self,
         root: &Path,
         mirror: Option<&Path>,
+        out: &Path,
         name: &str,
         node: &Map<String, Value>,
     ) -> std::io::Result<Map<String, Value>> {
@@ -327,13 +335,19 @@ impl ProjectFile {
             .as_ref()
             .and_then(|d| mirror.filter(|m| m.join(d).exists()))
             .unwrap_or(root);
-        let mut out = match &disk {
+        let mut made = match &disk {
+            // The runtime is whole before the build writes it, and a
+            // node may still name the file it was.
+            Some(d) if crate::runtime::is_runtime(out, d) => {
+                crate::project::runtime_node(name, out)
+            }
+
             Some(d) if read.join(d).is_dir() => {
                 crate::project::dir_node(read, &read.join(d), name)?
             }
 
             // A path that names a script file is a script even before
-            // the build writes it: `build/alloy.luau` on a first run.
+            // the build writes it.
             Some(d) if read.join(d).is_file() || names_a_script(d) => {
                 let file = d.to_string_lossy().replace('\\', "/");
                 let class = crate::project::script_class(&file);
@@ -350,12 +364,12 @@ impl ProjectFile {
         };
 
         if let Some(class) = node.get("$className").and_then(Value::as_str) {
-            out.insert("className".into(), Value::String(class.to_string()));
+            made.insert("className".into(), Value::String(class.to_string()));
         }
 
         for (child_name, child) in children(node) {
-            let mapped = Value::Object(self.map_node(root, mirror, child_name, child)?);
-            let list = out["children"]
+            let mapped = Value::Object(self.map_node(root, mirror, out, child_name, child)?);
+            let list = made["children"]
                 .as_array_mut()
                 .expect("children is an array");
 
@@ -366,7 +380,7 @@ impl ProjectFile {
             }
         }
 
-        Ok(out)
+        Ok(made)
     }
 }
 
@@ -439,7 +453,7 @@ mod tests {
           "$className": "ReplicatedStorage",
           "Shared": { "$path": "src/shared" },
           "Packages": { "$path": "Packages" },
-          "Alloy": { "$path": "build/alloy.luau" }
+          "Alloy": { "$path": "build/alloy" }
         },
         "ServerScriptService": {
           "$className": "ServerScriptService",
@@ -483,10 +497,7 @@ mod tests {
             shown,
             vec![
                 ("Packages".to_string(), "ReplicatedStorage/Packages".into()),
-                (
-                    "build/alloy.luau".to_string(),
-                    "ReplicatedStorage/Alloy".into()
-                ),
+                ("build/alloy".to_string(), "ReplicatedStorage/Alloy".into()),
                 (
                     "src/client".to_string(),
                     "StarterPlayer/StarterPlayerScripts/Client".into()
@@ -550,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             built["tree"]["ReplicatedStorage"]["Alloy"]["$path"],
-            "../build/alloy.luau"
+            "../build/alloy"
         );
         // The directives ride along.
         assert_eq!(built["tree"]["Workspace"]["$ignoreUnknownInstances"], true);
@@ -609,8 +620,47 @@ mod tests {
         );
         assert_eq!(
             built["tree"]["ReplicatedStorage"]["Alloy"]["$path"],
-            "../build/alloy.luau"
+            "../build/alloy"
         );
+    }
+
+    /// A project file from before the runtime was a folder mounts
+    /// `build/alloy.luau`. The build writes no such file now, so the
+    /// build project and the sourcemap name the folder.
+    #[test]
+    fn a_node_of_the_runtime_file_names_the_runtime_folder() {
+        let value: Value = serde_json::from_str(
+            r#"{ "name": "n", "tree": { "$className": "DataModel",
+                 "ReplicatedStorage": { "$className": "ReplicatedStorage",
+                   "Alloy": { "$path": "build/alloy.luau" } } } }"#,
+        )
+        .unwrap();
+        let p = ProjectFile {
+            file: PathBuf::from("default.project.json"),
+            name: "n".into(),
+            tree: value["tree"].as_object().unwrap().clone(),
+        };
+        let root = Path::new("/p");
+        let runtime = ["ReplicatedStorage".to_string(), "Alloy".to_string()];
+        let built = p.build_tree(
+            root,
+            &root.join(".alloy"),
+            Path::new("src"),
+            Path::new("build"),
+            &runtime,
+        );
+        assert_eq!(
+            built["tree"]["ReplicatedStorage"]["Alloy"]["$path"],
+            "../build/alloy"
+        );
+
+        let map = p
+            .sourcemap(root, None, &runtime, Path::new("build"))
+            .unwrap();
+        let alloy = &map["children"][0]["children"][0];
+        assert_eq!(alloy["name"], "Alloy");
+        assert_eq!(alloy["filePaths"][0], "build/alloy/init.luau");
+        assert_eq!(alloy["children"][0]["name"], "std");
     }
 
     #[test]
@@ -621,7 +671,6 @@ mod tests {
         write(&dir, "src/shared/util.aly", "");
         write(&dir, "src/client/ui.client.aly", "");
         write(&dir, "Packages/jecs.luau", "");
-        write(&dir, "build/alloy.luau", "");
 
         let map = project()
             .sourcemap(
@@ -649,7 +698,15 @@ mod tests {
             .iter()
             .find(|c| c["name"] == "Alloy")
             .unwrap();
-        assert_eq!(alloy["filePaths"][0], "build/alloy.luau");
+        // The runtime is a script with its modules under it, and the
+        // build has written none of them yet.
+        assert_eq!(alloy["className"], "ModuleScript");
+        assert_eq!(alloy["filePaths"][0], "build/alloy/init.luau");
+        assert_eq!(alloy["children"][0]["name"], "std");
+        assert_eq!(alloy["children"][0]["className"], "Folder");
+        let core = &alloy["children"][0]["children"][0];
+        assert_eq!(core["name"], "core");
+        assert_eq!(core["filePaths"][0], "build/alloy/std/core.luau");
 
         let server = &by("ServerScriptService")["children"][0];
         assert_eq!(server["name"], "Server");

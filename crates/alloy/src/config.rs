@@ -233,7 +233,7 @@ impl<'de> Deserialize<'de> for Mount {
     }
 }
 
-/// Where `alloy.luau` lands when neither `[project] runtime` nor the
+/// Where the runtime lands when neither `[project] runtime` nor the
 /// project file says.
 pub const DEFAULT_RUNTIME: &str = "@game/ReplicatedStorage/Alloy";
 
@@ -249,7 +249,7 @@ pub struct Project {
     /// `default.project.json`, then the one `*.project.json` at the
     /// root.
     pub file: Option<String>,
-    /// Where `alloy.luau` lands. Unset means the place the project file
+    /// Where the runtime lands. Unset means the place the project file
     /// already gives it, then the node that mounts `[build] out`, then
     /// `@game/ReplicatedStorage/Alloy`.
     pub runtime: Option<String>,
@@ -952,8 +952,9 @@ pub struct Emit {
     /// project gets the guarded form.
     pub wait_timeout: Option<f64>,
     /// The string emitted code passes to `require` for the runtime. The
-    /// default is the `@alloy` alias; the build writes the runtime next to
-    /// the output as `alloy.luau`, so a `.luaurc` alias can point at it.
+    /// default is the `@alloy` alias; the build writes the runtime under
+    /// the output as the folder `alloy`, so a `.luaurc` alias can point
+    /// at it.
     pub std_require: Option<String>,
     /// Deprecated, and read by nothing. A type-only import never runs its
     /// `require`, so the key has nothing left to turn on. It still

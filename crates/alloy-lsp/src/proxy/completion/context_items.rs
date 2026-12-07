@@ -2018,6 +2018,14 @@ impl State {
             return Some(PathBuf::from(spec));
         }
 
+        // A std spec is a name of the std, not a file of the project.
+        // The runtime holds a module at that path, and a hover or a
+        // definition that read it gave the module's text in place of
+        // the std's own answer.
+        if alloy::std_names::module_of_spec(spec).is_some() {
+            return None;
+        }
+
         if let Some(tail) = spec.strip_prefix("@self/") {
             return alloy::build::is_init(&path).then(|| imports::lexical(dir, tail));
         }

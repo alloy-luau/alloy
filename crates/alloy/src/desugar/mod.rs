@@ -565,8 +565,8 @@ pub struct Rendered {
     pub lints: Vec<Lint>,
     /// Output byte ranges to blank in the ship artifact.
     pub ship_blanks: Vec<(u32, u32)>,
-    /// The source byte ranges of those blanks: a type-only import, a
-    /// test.
+    /// The source byte ranges the ship artifact runs nothing of: a
+    /// blank, or a type-only import written as `any` aliases.
     pub ship_dropped: Vec<(u32, u32)>,
     /// Whether the file required the std.
     pub uses_std: bool,
@@ -841,6 +841,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         type_members: HashMap::new(),
         renames: Vec::new(),
         ship_blanks: Vec::new(),
+        ship_erased: Vec::new(),
         top_imports: Vec::new(),
         head_requires: Vec::new(),
         structs: HashSet::new(),
@@ -1136,7 +1137,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         diagnostics: d.diagnostics,
         lints: d.lints,
         ship_blanks: out_blanks,
-        ship_dropped: blanks,
+        ship_dropped: blanks.into_iter().chain(d.ship_erased).collect(),
         uses_std: d.uses_std,
         ext_used: d.ext_hit,
         tests: d.test_names,
@@ -1785,6 +1786,9 @@ struct Desugar<'s> {
     renames: Vec<HashMap<String, String>>,
     /// Source ranges whose output the ship artifact blanks: type-only imports.
     ship_blanks: Vec<(u32, u32)>,
+    /// Source ranges of type-only imports that the ship render writes
+    /// as `any` aliases. No require runs there either.
+    ship_erased: Vec<(u32, u32)>,
     /// The source range of each top-level import and the names it binds.
     /// One that only tests read leaves the ship artifact with them.
     top_imports: Vec<(u32, u32, Vec<String>)>,

@@ -181,6 +181,11 @@ pub const NEWTYPE_SYNTAX: Flag = Flag {
     doc: "A struct over one type. `struct UserId(number)` declares a type the checker keeps apart from `number` and from each other struct of this form, so a `PlaceId` does not pass for a `UserId`. `new UserId(5)` makes one and `UserId.raw(id)` gives the number back. The value is the plain number when the code runs.",
 };
 
+pub const NONE_VALUE: Flag = Flag {
+    name: "AlloyExperimentalNoneValue",
+    doc: "`None` from the std: a value that says \"empty\" where nil cannot stand. A table keeps a key set to `None`, an array with a `None` in it has no hole, and a patch can say \"clear this field\" apart from \"leave it\". `x == None` narrows the type, and `case None then` tests for it in a `match`. `??`, `?.`, and `!` still test for nil alone. With this flag off, a use of `None` reports.",
+};
+
 /// Every flag this version of the compiler reads.
 pub const FLAGS: &[&Flag] = &[
     &NATIVE_IF_LOCAL,
@@ -210,6 +215,7 @@ pub const FLAGS: &[&Flag] = &[
     &USING_SYNTAX,
     &MUST_USE,
     &NEWTYPE_SYNTAX,
+    &NONE_VALUE,
 ];
 
 /// The value of one flag. An Alloy flag is `true` or `false`; a Luau

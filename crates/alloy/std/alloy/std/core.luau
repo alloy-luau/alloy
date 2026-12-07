@@ -2235,6 +2235,19 @@ end
 alloy.Symbol = Symbol
 
 -- ---------------------------------------------------------------------------
+-- None: "empty" as a value that stays where nil cannot. A table drops a key
+-- set to nil, and a nil in an array leaves a hole.
+-- ---------------------------------------------------------------------------
+
+-- A string, not a table: the checker narrows `x == None` only on a
+-- singleton type, and a string keeps its identity over a remote and in a
+-- DataStore, where a table arrives as a copy.
+export type None = "alloy.None"
+local None: None = "alloy.None"
+
+alloy.None = None
+
+-- ---------------------------------------------------------------------------
 -- Queue, Heap, Scope, Iter: what a game loop reaches for next.
 -- ---------------------------------------------------------------------------
 

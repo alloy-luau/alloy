@@ -647,6 +647,12 @@ impl<'s> Desugar<'s> {
     }
 
     /// Reports if a bare name is a unit variant of a known enum.
+    /// Whether a bare pattern name is `None` of the std: no enum in
+    /// scope owns a unit variant of that name, and no local holds it.
+    pub(crate) fn std_none(&self, name: &str) -> bool {
+        name == "None" && self.unit_variant_of(name).is_none() && !self.is_local(name)
+    }
+
     pub(crate) fn unit_variant_of(&self, name: &str) -> Option<String> {
         self.enums
             .iter()
@@ -967,6 +973,12 @@ impl<'s> Desugar<'s> {
 
         match p {
             Pattern::Wildcard(_) => {}
+
+            Pattern::Bind(name) if self.std_none(self.text_of(*name)) => {
+                self.check_std_name(*name, "None");
+                let std = self.std();
+                out.tests.push(mute(format!("{at} == {std}.None")));
+            }
 
             Pattern::Bind(name) => {
                 let n = self.text_of(*name).to_string();
@@ -1358,7 +1370,10 @@ impl<'s> Desugar<'s> {
                     // name, which the parser reads as a binding. A
                     // capital says the author meant a variant, so a name
                     // no enum owns is a typo, not a catch-all.
-                    Pattern::Bind(name) if is_variant_name(self.text_of(*name)) => {
+                    Pattern::Bind(name)
+                        if is_variant_name(self.text_of(*name))
+                            && !self.std_none(self.text_of(*name)) =>
+                    {
                         flat.push((*name, 0, col, slot));
                     }
 
@@ -2244,7 +2259,11 @@ impl<'s> Desugar<'s> {
         match p {
             Pattern::Wildcard(_) => true,
 
-            Pattern::Bind(n) => self.unit_variant_of(self.text_of(*n)).is_none(),
+            Pattern::Bind(n) => {
+                let name = self.text_of(*n);
+
+                self.unit_variant_of(name).is_none() && !self.std_none(name)
+            }
 
             _ => false,
         }

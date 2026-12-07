@@ -485,6 +485,16 @@ impl<'s> Desugar<'s> {
     }
 
     pub(crate) fn check_std_name(&mut self, at: TokSpan, name: &str) {
+        if name == "None" && !self.options.fflags.on(&crate::fflags::NONE_VALUE) {
+            self.diagnose(
+                at,
+                &format!(
+                    "`None` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
+                    crate::fflags::NONE_VALUE.name
+                ),
+            );
+        }
+
         if crate::std_names::is_std_name(name)
             && !self.options.std_globals.ambient(name)
             && !self.std_imports.contains(name)

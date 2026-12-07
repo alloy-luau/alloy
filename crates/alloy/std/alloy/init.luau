@@ -40,6 +40,7 @@ export type Queue<T> = core.Queue<T>
 export type Heap<T> = core.Heap<T>
 export type Scope = core.Scope
 export type Iter<T> = core.Iter<T>
+export type None = core.None
 export type Container = core.Container
 export type Attribute<T = any> = core.Attribute<T>
 export type Expectation<T> = core.Expectation<T>
@@ -102,6 +103,7 @@ return table.freeze({
 	Set = core.Set,
 	BitSet = core.BitSet,
 	Symbol = core.Symbol,
+	None = core.None,
 	Queue = core.Queue,
 	Heap = core.Heap,
 	Scope = core.Scope,

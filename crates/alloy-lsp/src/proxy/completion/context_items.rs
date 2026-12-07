@@ -777,7 +777,7 @@ impl State {
                         "inline",
                         14,
                         Some(
-                            "An inline data import: the `.json` or `.toml` document goes into this file as a table, with no module and no mount. Not final: `AlloyExperimentalInlineDataSyntax`."
+                            "An inline data import: the `.json` or `.toml` document goes into this file as a table, with no module and no mount."
                                 .to_string(),
                         ),
                         from,
@@ -1121,55 +1121,45 @@ impl State {
                     items.push(item);
                 }
 
-                // The supertypes, under their flag: `struct` and `enum`
-                // are types, and all three follow `is`. A type the file
-                // declares under one of the words is already in the list.
-                let flags = uri_to_path(uri)
-                    .and_then(|p| self.config_at(p.parent()?))
-                    .map(|project| project.1.fflags.clone())
-                    .unwrap_or_default()
-                    .with(&self.fflags);
+                // The supertypes: `struct` and `enum` are types, and all
+                // three follow `is`. A type the file declares under one
+                // of the words is already in the list.
+                let head = doc.source[..from].trim_end();
+                let after_is = ["is", "is not"].iter().any(|word| {
+                    head.strip_suffix(word).is_some_and(|rest| {
+                        !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                });
 
-                if flags.on(&alloy::fflags::SUPERTYPES) {
-                    let head = doc.source[..from].trim_end();
-                    let after_is = ["is", "is not"].iter().any(|word| {
-                        head.strip_suffix(word).is_some_and(|rest| {
-                            !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_')
-                        })
-                    });
-
-                    for (name, kind, detail, text) in SUPERTYPES {
-                        if (*name == "object" && !after_is)
-                            || items.iter().any(|i| i["label"] == json!(name))
-                        {
-                            continue;
-                        }
-
-                        let mut item = word(name, *kind, Some((*text).to_string()), from);
-                        item["detail"] = json!(detail);
-                        item["sortText"] = json!(format!("{}{name}", type_rank(*prefers, detail)));
-                        items.push(item);
+                for (name, kind, detail, text) in SUPERTYPES {
+                    if (*name == "object" && !after_is)
+                        || items.iter().any(|i| i["label"] == json!(name))
+                    {
+                        continue;
                     }
+
+                    let mut item = word(name, *kind, Some((*text).to_string()), from);
+                    item["detail"] = json!(detail);
+                    item["sortText"] = json!(format!("{}{name}", type_rank(*prefers, detail)));
+                    items.push(item);
                 }
 
-                // The width types, under their flag. The file holds an
-                // alias only for a width it names, so the child lists
-                // the rest of them never.
-                if flags.on(&alloy::fflags::WIDTH_TYPES) {
-                    for name in ["u8", "u16", "u32", "i8", "i16", "i32", "f32", "f64"] {
-                        if items.iter().any(|i| i["label"] == json!(name)) {
-                            continue;
-                        }
-
-                        let detail = "width type";
-                        let text = format!(
-                            "A `number` that packs as `{name}` on a remote parameter or a struct field. Not final: `AlloyExperimentalWidthTypes`."
-                        );
-                        let mut item = word(name, 22, Some(text), from);
-                        item["detail"] = json!(detail);
-                        item["sortText"] = json!(format!("{}{name}", type_rank(*prefers, detail)));
-                        items.push(item);
+                // The width types. The file holds an alias only for a
+                // width it names, so the child lists the rest of them
+                // never.
+                for name in ["u8", "u16", "u32", "i8", "i16", "i32", "f32", "f64"] {
+                    if items.iter().any(|i| i["label"] == json!(name)) {
+                        continue;
                     }
+
+                    let detail = "width type";
+                    let text = format!(
+                        "A `number` that packs as `{name}` on a remote parameter or a struct field."
+                    );
+                    let mut item = word(name, 22, Some(text), from);
+                    item["detail"] = json!(detail);
+                    item["sortText"] = json!(format!("{}{name}", type_rank(*prefers, detail)));
+                    items.push(item);
                 }
 
                 // `stor: Scri|`: the module `Scribe` is no type itself,

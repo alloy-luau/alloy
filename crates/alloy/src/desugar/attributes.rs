@@ -876,13 +876,7 @@ impl<'s> Desugar<'s> {
     /// count and the literal types a declared one takes.
     pub(crate) fn check_attr_args(&mut self, a: &Attr, name: &str, decl: Option<&AttrDecl>) {
         if name == "must_use" && decl.is_none() {
-            if !self.options.fflags.on(&crate::fflags::MUST_USE) {
-                let report = format!(
-                    "`@must_use` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::MUST_USE.name
-                );
-                self.diagnose(a.span, &report);
-            } else if a.args.len() > 1
+            if a.args.len() > 1
                 || a.args
                     .first()
                     .and_then(literal_kind)

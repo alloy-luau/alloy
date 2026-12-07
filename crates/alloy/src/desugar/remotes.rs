@@ -1146,16 +1146,12 @@ impl<'s> Desugar<'s> {
     imports reach, one of the two engine names a file never shadows, a
     datatype, or a value the layout leaves alone.
     */
-    /// The width a type name gives under `AlloyExperimentalWidthTypes`:
-    /// `u8` for `u8` and `u8?`. A type the file declares or imports
+    /// The width a type name gives: `u8` for `u8` and `u8?`. A type the file declares or imports
     /// under the same name is that type and no width.
     pub(crate) fn width_type(&self, ty: &str) -> Option<&'static str> {
         let base = ty.trim_end_matches('?').trim();
 
-        if !self.options.fflags.on(&crate::fflags::WIDTH_TYPES)
-            || self.declared_types.contains(base)
-            || self.imported_names.contains(base)
-        {
+        if self.declared_types.contains(base) || self.imported_names.contains(base) {
             return None;
         }
 

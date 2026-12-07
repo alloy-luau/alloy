@@ -189,11 +189,11 @@ end
 print(Shop.price(10))
 ```
 
-**Forms behind a flag**
+**Forms**
 
-Some forms are not final. Each one is behind a flag under `[fflags]` in `alloy.toml`, and the doc page of each form names its flag: `alloy doc '|>'`, `alloy doc comprehension`. Read the `[fflags]` table of the project before you write code. Where a flag is on, write its form: a project that turns a flag on wants the form in its code. Where a flag is off, the compiler reports the form, so write the older one. `OnByDefault = true` in the table turns on each experimental flag that has no entry of its own, so read it as every flag on.
+Alloy has forms that Luau does not have. Write each one where it fits. The doc page of each form has its rules: `alloy doc '|>'`, `alloy doc comprehension`.
 
-Use the pipe `|>` for a value that goes through a chain of calls. `_` reads the value of the stage before. The flag is `AlloyExperimentalPipeOperator`.
+Use the pipe `|>` for a value that goes through a chain of calls. `_` reads the value of the stage before.
 
 ```luau
 -- before
@@ -213,7 +213,7 @@ local function label(humanoid: Humanoid) -> string
 end
 ```
 
-Use the append `:=` to add an item to a list, a `Set`, or a `Queue`. The flag is `AlloyExperimentalWalrusSyntax`.
+Use the append `:=` to add an item to a list, a `Set`, or a `Queue`.
 
 ```luau
 -- before
@@ -227,33 +227,7 @@ const names = { "ada" }
 names := "grace"
 ```
 
-Use the table library and the string methods as methods. The flags are `AlloyExperimentalTableStdInheritance` and `AlloyExperimentalStringMethods`.
-
-```luau
--- before
-local function command(input: string, history: { string }): string?
-    local name = string.match(input, "^%s*(.-)%s*$")
-    if string.sub(name, 1, 1) ~= "/" then
-        return nil
-    end
-    table.insert(history, name)
-    return name
-end
-```
-
-```alloy
--- after
-local function command(input: string, history: { string }) -> string?
-    const name = input:trim()
-    if not name:starts_with("/") then
-        return nil
-    end
-    history:insert(name)
-    return name
-end
-```
-
-Use `??=` for a default on nil. Use `or=` for a default on nil or false, and `and=` for the opposite. The flag of `or=` and `and=` is `AlloyExperimentalLogicalAssignSyntax`; `??=` needs no flag.
+Use `??=` for a default on nil. Use `or=` for a default on nil or false, and `and=` for the opposite.
 
 ```luau
 -- before
@@ -273,7 +247,7 @@ local function setup(options: { retries: number?, label: string? }) -> ()
 end
 ```
 
-Use a chained comparison for a range test. The flag is `AlloyExperimentalChainedComparisonSyntax`.
+Use a chained comparison for a range test.
 
 ```luau
 -- before
@@ -295,7 +269,7 @@ local function pick(items: { string }, index: number) -> string?
 end
 ```
 
-Use a comprehension for a list that one loop builds. The flag is `AlloyExperimentalComprehensionSyntax`.
+Use a comprehension for a list that one loop builds.
 
 ```luau
 -- before
@@ -316,7 +290,7 @@ const high = [ score * 2 for _, score in scores if score > 4 ]
 print(high)
 ```
 
-Use a generator for a sequence that a loop reads one value at a time. The flag is `AlloyExperimentalGeneratorSyntax`.
+Use a generator for a sequence that a loop reads one value at a time.
 
 ```alloy
 function* countdown(from: number)
@@ -330,7 +304,7 @@ for n in countdown(3) do
 end
 ```
 
-Use a lambda for a callback of one expression. The flag is `AlloyExperimentalLambdaSyntax`. A callback with statements keeps `function`.
+Use a lambda for a callback of one expression. A callback with statements keeps `function`.
 
 ```luau
 -- before
@@ -345,7 +319,7 @@ local players = { { score = 2 }, { score = 5 } }
 table.sort(players, |a, b| a.score > b.score)
 ```
 
-Use `defer` for the cleanup of a function with more than one exit. The flag is `AlloyExperimentalDeferSyntax`. The block runs at each `return` and at an error.
+Use `defer` for the cleanup of a function with more than one exit. The block runs at each `return` and at an error.
 
 ```luau
 -- before
@@ -376,7 +350,7 @@ local function probe(part: BasePart) -> boolean
 end
 ```
 
-Use `using` for a value that the function must drop when it ends: a connection, an Instance, a lock. The flag is `AlloyExperimentalUsingSyntax`. The drop runs at each `return` and at an error, in one order with each `defer`.
+Use `using` for a value that the function must drop when it ends: a connection, an Instance, a lock. The drop runs at each `return` and at an error, in one order with each `defer`.
 
 ```luau
 -- before
@@ -396,7 +370,7 @@ local function flash(part: BasePart) -> ()
 end
 ```
 
-Leave on nil with a `return`, a `break`, or a `continue` after `??`. The flag is `AlloyExperimentalBailSyntax`. The name is not nil on the lines after it.
+Leave on nil with a `return`, a `break`, or a `continue` after `??`. The name is not nil on the lines after it.
 
 ```luau
 -- before
@@ -417,7 +391,7 @@ local function title(player: Player) -> string
 end
 ```
 
-Use a range arm in a `match` on a number. `1..10` stops before 10, and `1..=10` takes 10 too. The flag is `AlloyExperimentalRangePatternSyntax`.
+Use a range arm in a `match` on a number. `1..10` stops before 10, and `1..=10` takes 10 too.
 
 ```luau
 -- before
@@ -442,7 +416,7 @@ local function rank(level: number) -> string
 end
 ```
 
-Use a newtype for a number or a string that must not mix with another one: an id, an amount, a key. `new` wraps the value, and `raw` reads it. The flag is `AlloyExperimentalNewtypeSyntax`.
+Use a newtype for a number or a string that must not mix with another one: an id, an amount, a key. `new` wraps the value, and `raw` reads it.
 
 ```luau
 -- before
@@ -465,7 +439,7 @@ end
 pay(new UserId(42), new Coins(5))
 ```
 
-Put `@must_use` on a function whose result the caller must read: a success flag, a `Result`, a handle. The `unused_must_use` lint reports a call that drops the result. The flag is `AlloyExperimentalMustUse`.
+Put `@must_use` on a function whose result the caller must read: a success flag, a `Result`, a handle. The `unused_must_use` lint reports a call that drops the result.
 
 ```alloy
 @must_use("false means the player had too few coins")
@@ -478,14 +452,14 @@ if not spend(3, 5) then
 end
 ```
 
-Use `import inline` for a small `.json` or `.toml` file that one module reads. The table goes into the output of that module, and the file needs no mount. The flag is `AlloyExperimentalInlineDataSyntax`. `alloy doc inline-data` has the rules.
+Use `import inline` for a small `.json` or `.toml` file that one module reads. The table goes into the output of that module, and the file needs no mount. `alloy doc inline-data` has the rules.
 
 ```
 import inline limits from "../config/limits.toml"
 import inline { coins, pets } from "../config/game.json"
 ```
 
-Use a width type on a field or a remote parameter that crosses the network. The name replaces the attribute and the `number`. The flag is `AlloyExperimentalWidthTypes`.
+Use a width type on a field or a remote parameter that crosses the network. The name replaces the attribute and the `number`.
 
 ```luau
 -- before
@@ -500,6 +474,36 @@ end
 struct Shot
     x: f32
     power: u8
+end
+```
+
+**Forms behind a flag**
+
+A form that is not final sits behind a flag under `[fflags]` in `alloy.toml`. Read the `[fflags]` table of the project before you write code. Where the flag is on, write the form. Where it is off, write the older one. `OnByDefault = true` turns on each experimental flag that has no entry of its own.
+
+Use the table library and the string methods as methods. The flags are `AlloyExperimentalTableStdInheritance` and `AlloyExperimentalStringMethods`.
+
+```luau
+-- before
+local function command(input: string, history: { string }): string?
+    local name = string.match(input, "^%s*(.-)%s*$")
+    if string.sub(name, 1, 1) ~= "/" then
+        return nil
+    end
+    table.insert(history, name)
+    return name
+end
+```
+
+```alloy
+-- after
+local function command(input: string, history: { string }) -> string?
+    const name = input:trim()
+    if not name:starts_with("/") then
+        return nil
+    end
+    history:insert(name)
+    return name
 end
 ```
 
@@ -539,7 +543,7 @@ end
 print(half(8):map_or(0, |n| n + 1))
 ```
 
-Some functions of the std are behind `AlloyExperimentalStdAdditions`: `Array.range`, `Result.all`, `Future.timeout`, `Future.retry`, `Future.from_signal`, `Future.debounce`, and `Future.throttle`. The methods above need no flag.
+The std also has `Array.range`, `Result.all`, `Future.timeout`, `Future.retry`, `Future.from_signal`, `Future.debounce`, and `Future.throttle`.
 
 ```alloy
 local function load() -> number
@@ -555,7 +559,7 @@ async do
 end
 ```
 
-Use `None` for "empty" in a table: a patch that clears a field, or a cache that holds a nil answer. A nil there deletes the key. `None` needs no import. `??`, `?.`, and `!` test for nil alone. The flag is `AlloyExperimentalNoneValue`.
+Use `None` for "empty" in a table: a patch that clears a field, or a cache that holds a nil answer. A nil there deletes the key. `None` needs no import. `??`, `?.`, and `!` test for nil alone.
 
 ```alloy
 local cache: { [string]: number | None } = {}
@@ -576,7 +580,7 @@ end
 print(cached("sword"), cached(""))
 ```
 
-Use `Net` for an HTTP request, not `HttpService:RequestAsync`. A request gives a `Future` of a `Result`. The flag is `AlloyExperimentalNetLibrary`.
+Use `Net` for an HTTP request, not `HttpService:RequestAsync`. A request gives a `Future` of a `Result`.
 
 ```alloy
 import { Net } from "@alloy/std/net"

@@ -1976,9 +1976,6 @@ fn a_luau_project_reads_the_ship_types_of_a_package() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const WALRUS_FLAGS: &str =
-    "AlloyExperimentalWalrusSyntax = true\nAlloyExperimentalWalrusAnalysis = true\n";
-
 /// `:=` on each kind of target, with a value that fits.
 const APPENDS: &str = r#"struct Bag as
     items: number[]
@@ -2014,7 +2011,7 @@ print(plain, arr, seen, queue, bag, add_to)
 
 #[test]
 fn an_append_checks_on_every_kind_of_target() {
-    let Some(bad) = reports_under(APPENDS, "appends", WALRUS_FLAGS) else {
+    let Some(bad) = reports(APPENDS, "appends") else {
         return;
     };
 
@@ -2028,7 +2025,7 @@ fn an_append_checks_on_every_kind_of_target() {
 #[test]
 fn an_append_of_the_wrong_value_reports() {
     let src = "local xs = { 1, 2 }\nxs := \"three\"\nlocal seen: Set<string> = Set.new()\nseen := 4\nlocal n = 5\nn := 1\nprint(xs, seen, n)\n";
-    let Some(bad) = reports_under(src, "appends-bad", WALRUS_FLAGS) else {
+    let Some(bad) = reports(src, "appends-bad") else {
         return;
     };
 
@@ -2048,10 +2045,6 @@ fn an_append_of_the_wrong_value_reports() {
         "{}",
         bad[2]
     );
-
-    // With the syntax flag alone the checker reads no type of the append.
-    let syntax = reports_under(src, "appends-any", "AlloyExperimentalWalrusSyntax = true\n");
-    assert_eq!(syntax, Some(Vec::new()));
 }
 
 /// The check reads the type of the items from the target itself. A
@@ -2091,7 +2084,7 @@ end
 
 print(list, arr, queue, seen, add)
 "#;
-    let Some(bad) = reports_under(src, "appends-by-reference", WALRUS_FLAGS) else {
+    let Some(bad) = reports(src, "appends-by-reference") else {
         return;
     };
 
@@ -2131,7 +2124,7 @@ print(systems, arr)
     let Some(bad) = reports_beside(
         src,
         "appends-jecs",
-        WALRUS_FLAGS,
+        "",
         &[("jecs_world_types.luau", fixture)],
     ) else {
         return;
@@ -2153,7 +2146,6 @@ print(systems, arr)
 /// private field, and one in a namespace still pass.
 #[test]
 fn a_struct_supertype_refuses_another_struct() {
-    let flags = "AlloyExperimentalSupertypes = true\nAlloyExperimentalNewtypeSyntax = true\n";
     let src = r#"struct Door
     open: boolean
 end
@@ -2205,7 +2197,7 @@ make<<Door>>(1, {})
 show(2)
 print(d, b, k, c, u)
 "#;
-    let Some(bad) = reports_under(src, "struct-supertype", flags) else {
+    let Some(bad) = reports(src, "struct-supertype") else {
         return;
     };
     let lines: Vec<usize> = (43..=49)
@@ -2268,9 +2260,6 @@ print(last, at, text, copy, hit, ok)
     assert!(bad[0].contains("'number', but got 'string'"), "{}", bad[0]);
 }
 
-const GENERATOR_FLAGS: &str =
-    "AlloyExperimentalGeneratorSyntax = true\nAlloyExperimentalGeneratorAnalysis = true\n";
-
 /// The item type of a generator reaches the reader: through
 /// `to_table`, a `for` loop, and a `map`. A declared union takes each
 /// of its members.
@@ -2302,7 +2291,7 @@ for id in ids(2) do
 end
 print(all, texts, mixed, steps)
 "#;
-    let Some(bad) = reports_under(src, "generators", GENERATOR_FLAGS) else {
+    let Some(bad) = reports(src, "generators") else {
         return;
     };
 
@@ -2335,7 +2324,7 @@ end
 local texts: { string } = rest(1, 2):to_table()
 print(wrong, words, drifts, texts)
 "#;
-    let Some(bad) = reports_under(src, "generators-bad", GENERATOR_FLAGS) else {
+    let Some(bad) = reports(src, "generators-bad") else {
         return;
     };
 
@@ -2363,12 +2352,4 @@ print(wrong, words, drifts, texts)
         "{}",
         bad[3]
     );
-
-    // With the syntax flag alone, a call of a generator reads as `any`.
-    let syntax = reports_under(
-        src,
-        "generators-any",
-        "AlloyExperimentalGeneratorSyntax = true\n",
-    );
-    assert_eq!(syntax, Some(Vec::new()));
 }

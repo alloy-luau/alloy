@@ -3,11 +3,9 @@
 
 use alloy::EmitOptions;
 
-const FLAG: &str = "AlloyExperimentalInlineDataSyntax = true\n";
-
 /// Compiles `src` as `<dir>/src/main.aly`, with `game.json` and
 /// `limits.toml` one folder up, outside the source folder.
-fn compiled(name: &str, src: &str, fflags: &str) -> alloy::Output {
+fn compiled(name: &str, src: &str) -> alloy::Output {
     let dir = std::env::temp_dir().join(format!("alloy-inline-{name}-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -18,11 +16,7 @@ fn compiled(name: &str, src: &str, fflags: &str) -> alloy::Output {
     std::fs::write(dir.join("limits.toml"), "max = 12\n[spawn]\nx = 1.5\n").unwrap();
     std::fs::write(dir.join("broken.json"), "{").unwrap();
 
-    let options = EmitOptions {
-        fflags: toml::from_str(fflags).unwrap(),
-        ..EmitOptions::default()
-    }
-    .imports(src, &dir.join("src/main.aly"), &[]);
+    let options = EmitOptions::default().imports(src, &dir.join("src/main.aly"), &[]);
     let out = alloy::compile_with(src, &options).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 
@@ -36,7 +30,7 @@ fn messages(out: &alloy::Output) -> Vec<&str> {
 #[test]
 fn an_inline_import_is_a_local_with_the_document() {
     let src = "import inline limits from \"../limits.toml\"\nimport inline { coins, pets as animals } from \"../game.json\"\nprint(limits, coins, animals)\n";
-    let out = compiled("whole", src, FLAG);
+    let out = compiled("whole", src);
     assert_eq!(messages(&out), [] as [&str; 0]);
 
     for want in [
@@ -55,7 +49,7 @@ fn an_inline_import_is_a_local_with_the_document() {
 #[test]
 fn an_inline_import_reports_what_it_cannot_read() {
     let src = "import inline { nope } from \"../game.json\"\nimport inline a from \"../gone.json\"\nimport inline b from \"../broken.json\"\nimport inline c from \"./m\"\nimport inline * as d from \"../game.json\"\nprint(nope, a, b, c, d)\n";
-    let out = compiled("errors", src, FLAG);
+    let out = compiled("errors", src);
     let got = messages(&out);
 
     for want in [
@@ -74,24 +68,9 @@ fn an_inline_import_reports_what_it_cannot_read() {
     );
 }
 
-#[test]
-fn an_inline_import_needs_its_flag() {
-    let out = compiled(
-        "flag",
-        "import inline a from \"../game.json\"\nprint(a)\n",
-        "",
-    );
-    assert_eq!(
-        messages(&out),
-        [
-            "`import inline` is not final; set `AlloyExperimentalInlineDataSyntax = true` under `[fflags]` in alloy.toml to use it"
-        ]
-    );
-}
-
 /// `inline` before `from` is a name, as it was before the modifier.
 #[test]
 fn a_module_under_the_name_inline_is_a_plain_import() {
-    let out = compiled("name", "import inline from \"./m\"\nprint(inline)\n", "");
+    let out = compiled("name", "import inline from \"./m\"\nprint(inline)\n");
     assert!(out.ship.contains("require(\"./m\")"), "{}", out.ship);
 }

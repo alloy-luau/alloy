@@ -6,14 +6,11 @@
 //! them. The loop header means what it means in a `for` loop: one name
 //! over a table is the key, and one name over an Iter or a generator is
 //! the item. The emit reads no type, so it cannot give one name a
-//! meaning of its own. The feature sits behind
-//! `AlloyExperimentalComprehensionSyntax`.
+//! meaning of its own.
 //!
 //! `a < b <= c` is `a < b and b <= c`, and each operand runs one time.
 //! Luau reads the same text as `(a < b) < c`, which compares a boolean
-//! and fails, so no working program changes. The feature sits behind
-//! `AlloyExperimentalChainedComparisonSyntax`; with the flag off the
-//! text goes to Luau as it is.
+//! and fails, so no working program changes.
 
 use std::collections::HashSet;
 
@@ -41,18 +38,18 @@ impl<'s> Desugar<'s> {
 
     /// The operands of a chained comparison, the first one first, and
     /// the operator after each operand but the last. `None` for any
-    /// other expression, and for every expression with the flag off.
+    /// other expression, and for the `<...>` of `id<number>(5)`.
     pub(crate) fn chain_of<'e>(&self, e: &'e Expr) -> Option<(Vec<&'e Expr>, Vec<TokSpan>)> {
-        if !self.chained {
-            return None;
-        }
-
         let Expr::Binary { op, lhs, .. } = e else {
             return None;
         };
 
         if !self.is_order(*op)
             || !matches!(lhs.as_ref(), Expr::Binary { op, .. } if self.is_order(*op))
+            || self
+                .angle_spans
+                .iter()
+                .any(|a| a.start <= op.start && op.end <= a.end)
         {
             return None;
         }
@@ -78,7 +75,7 @@ impl<'s> Desugar<'s> {
 
     /// Whether a statement holds a chained comparison.
     pub(crate) fn holds_chain(&self, s: &Stmt) -> bool {
-        self.chained && stmt_children(s).iter().any(|c| self.chain_in(c))
+        stmt_children(s).iter().any(|c| self.chain_in(c))
     }
 
     fn chain_in(&self, c: &Child<'_>) -> bool {
@@ -189,22 +186,6 @@ impl<'s> Desugar<'s> {
         let anchor = self.byte_start(*span);
         let end = self.byte_end(*span);
         let for_tok = TokSpan::new(value.span().end as usize, value.span().end as usize + 1);
-        let fflags = &self.options.fflags;
-
-        if !fflags.on(&crate::fflags::COMPREHENSION_SYNTAX) {
-            self.diagnose(
-                for_tok,
-                &format!(
-                    "a comprehension is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::COMPREHENSION_SYNTAX.name
-                ),
-            );
-            let nil = self.any_cast("nil");
-            self.generate(anchor, &nil);
-
-            return;
-        }
-
         if let Some(v) = vars.iter().find(|v| v.destructure.is_some()) {
             self.diagnose(
                 v.name,
@@ -216,9 +197,6 @@ impl<'s> Desugar<'s> {
             return;
         }
 
-        // With the analysis flag off the checker reads the items as `any`.
-        let typed = fflags.on(&crate::fflags::COMPREHENSION_ANALYSIS);
-        let untyped = self.options.check && !typed;
         self.comp_next += 1;
         let list = format!("__list{}", self.comp_next);
         // A closure reads no `...` of the function around it.
@@ -227,17 +205,14 @@ impl<'s> Desugar<'s> {
         } else {
             ("(function() ", ")()")
         };
-        let ty = if untyped { ": { any }" } else { "" };
         let std = self.std();
         // `Array.from` takes the list outside the function. Inside, the
         // checker has not yet settled the type of the list, and the
         // call would read its items as `unknown`.
-        let from = match untyped {
-            true => format!("({std}.Array.from("),
-
-            false => format!("{std}.Array.from("),
-        };
-        self.generate(anchor, &format!("{from}{open}local {list}{ty} = {{}} "));
+        self.generate(
+            anchor,
+            &format!("{std}.Array.from({open}local {list} = {{}} "),
+        );
 
         // The header: `for`, the names, and the iterator expressions.
         let for_start = self.byte_start(for_tok);
@@ -284,7 +259,6 @@ impl<'s> Desugar<'s> {
         self.blank_lines(cursor, end);
 
         let guard = if filter.is_some() { " end" } else { "" };
-        let cast = if untyped { " :: any)" } else { "" };
-        self.generate(end, &format!("{guard} end return {list} end{close}){cast}"));
+        self.generate(end, &format!("{guard} end return {list} end{close})"));
     }
 }

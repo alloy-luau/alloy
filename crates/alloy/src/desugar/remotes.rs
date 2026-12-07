@@ -1602,6 +1602,9 @@ impl<'s> Desugar<'s> {
 
                 _ => vec!["any", "...any"],
             };
+            // A param type can hold a comma, so read the first value
+            // before the join.
+            let first = waited.first().copied().unwrap_or("any");
             let waited = match waited.is_empty() {
                 true => "any".to_string(),
 
@@ -1610,10 +1613,11 @@ impl<'s> Desugar<'s> {
             members.push(format!("wait: () -> {std}.Future<{waited}>"));
             // `collect` queues events, so a `remote function`, which
             // answers each call once, has none. The drain yields the
-            // handler's payload, as `Signal.collect` does.
+            // handler's payload, as `Signal.collect` does. An initial
+            // entry is the first value of an event.
             if !r.is_function {
                 members.push(format!(
-                    "collect: () -> ((...any) -> ({waited}), {connection})"
+                    "collect: (initial: {{ {first} }}?) -> ((...any) -> ({waited}), {connection})"
                 ));
             }
         }
@@ -2251,7 +2255,7 @@ remote Chain(n: Node) from client
         let up = crate::compile("export remote Buy(offer_id: number) from client\n").unwrap();
         assert!(
             up.check
-                .contains("collect: () -> ((...any) -> (Player, number), RBXScriptConnection)"),
+                .contains("collect: (initial: { Player }?) -> ((...any) -> (Player, number), RBXScriptConnection)"),
             "{}",
             up.check
         );

@@ -1448,9 +1448,9 @@ pub const MEMBERS: &[(&str, &[Member])] = &[
             Member {
                 name: "collect",
                 kind: MemberKind::Static,
-                signature: "Signal.collect<T...>(source: Signalish<T...>): ((...any) -> T..., SignalConnection)",
-                doc: "An iterator that drains the queued events of `source` in order, and the connection that feeds it. Disconnect it when the loop ends.",
-                example: "import { Signal } from \"@alloy/std/signal\"\n\nlocal changed = new Signal<<number>>()\nlocal events, conn = Signal.collect(changed)\nchanged:Fire(1)\nprint(events(), conn.Connected)",
+                signature: "Signal.collect<T, R...>(source: Signalish<(T, R...)>, initial: { T }?): ((...any) -> (T, R...), SignalConnection)",
+                doc: "An iterator that drains the queued events of `source` in order, and the connection that feeds it. Disconnect it when the loop ends. `initial` seeds the queue: each entry is one event, drained before any live event. An entry is the first value of its event, and the other values read nil.",
+                example: "import { Signal } from \"@alloy/std/signal\"\n\nlocal Players = game:GetService(\"Players\")\nlocal joined, conn = Signal.collect(Players.PlayerAdded, Players:GetPlayers())\nfor player in joined do\n    print(player.Name)\nend\nprint(conn.Connected)",
             },
             Member {
                 name: "Connect",

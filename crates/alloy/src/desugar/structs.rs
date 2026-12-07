@@ -149,7 +149,7 @@ impl<'s> Desugar<'s> {
         self.ext_hit |= foreign;
 
         // A struct with private members: a private method lands on
-        // `Target__private` in the check artifact, and a public method
+        // `Target__private` in the check artifact, and each method
         // rebinds `self` to the full view on its first line.
         // Only the struct's own file declares the private table and the
         // full view, so an impl on an imported struct writes its private
@@ -284,7 +284,9 @@ impl<'s> Desugar<'s> {
                 .first()
                 .is_some_and(|p| self.text_of(p.name) == "self");
 
-            if ((split && !is_private) || imported_view) && has_self {
+            // A private method needs the prologue too: `self: Probe`,
+            // written out, names the public view, which hides `count`.
+            if (split || imported_view) && has_self {
                 self.self_prologue =
                     Some(format!("local self = (self :: any) :: {target_name}__all"));
             }

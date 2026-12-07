@@ -2069,3 +2069,42 @@ fn a_field_typo_has_a_quick_fix() {
         }])
     );
 }
+#[test]
+pub(crate) fn a_lambda_body_over_lines_draws_no_layout_lint() {
+    // The emit writes `function(a, b) return print(` on line 2, so the
+    // checker measures `a` against that `return`. A badly indented
+    // statement the source wrote still reports.
+    let src = "local function on(f: (number, number) -> ()) end\non(\n  |a: number, b: number| print(\n    a,\n    b\n  )\n)\nlocal x = 1 +\n2\nprint(x)\n";
+    let options = EmitOptions {
+        fflags: alloy::fflags::FFlags(
+            [(
+                alloy::fflags::LAMBDA_SYNTAX.name.to_string(),
+                alloy::fflags::FlagValue::Bool(true),
+            )]
+            .into(),
+        ),
+        ..EmitOptions::default()
+    };
+    let doc = Doc::new(
+        src.to_string(),
+        1,
+        &options,
+        &alloy::luaux::Config::default(),
+        None,
+    );
+    let config = alloy::config::LintConfig::default();
+    let layout = "MultiLineStatement: Statement spans multiple lines; use indentation to silence";
+
+    assert!(doc.output.is_some());
+    let at = |line: u32, start: u32, end: u32| {
+        json!({
+            "range": { "start": { "line": line, "character": start }, "end": { "line": line, "character": end } },
+            "severity": 2,
+            "message": layout,
+        })
+    };
+
+    // The spots luau-lsp 1.70.1 reports on the check artifact.
+    assert!(!keep_diagnostic(&at(3, 4, 5), &doc, None, &config));
+    assert!(keep_diagnostic(&at(8, 0, 1), &doc, None, &config));
+}

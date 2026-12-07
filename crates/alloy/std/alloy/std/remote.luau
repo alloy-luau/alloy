@@ -4,6 +4,7 @@
 -- requires this file and exports its names.
 
 local core = require("./core")
+local Signal = require("./signal").Signal
 local task_lib = core.__internal.task_lib
 local Future, Array = core.Future, core.Array
 
@@ -62,26 +63,20 @@ function alloy.set_testing(value: boolean)
 	testing = value
 end
 
-local function remote_instance(name: string, class: string)
+-- The server's instance of a remote: found, or made when it is missing.
+-- Nothing here yields, so `bind` can run it inside `__index`.
+local function server_instance(name: string, class: string)
 	local folder = replicated_storage():FindFirstChild("AlloyRemotes")
 	if not folder then
-		if run_service():IsServer() then
-			folder = Instance.new("Folder")
-			folder.Name = "AlloyRemotes"
-			folder.Parent = replicated_storage()
-		else
-			folder = replicated_storage():WaitForChild("AlloyRemotes")
-		end
+		folder = Instance.new("Folder")
+		folder.Name = "AlloyRemotes"
+		folder.Parent = replicated_storage()
 	end
 	local inst = folder:FindFirstChild(name)
 	if not inst then
-		if run_service():IsServer() then
-			inst = Instance.new(class)
-			inst.Name = name
-			inst.Parent = folder
-		else
-			inst = folder:WaitForChild(name)
-		end
+		inst = Instance.new(class)
+		inst.Name = name
+		inst.Parent = folder
 	end
 	return inst
 end
@@ -121,6 +116,7 @@ export type Remote = {
 	once: (handler: (...any) -> ...any) -> any,
 	on_ratelimited: (handler: (...any) -> ...any) -> any,
 	wait: () -> Future<any, ...any>,
+	collect: () -> ((...any) -> ...any, any),
 }
 
 -- ---------------------------------------------------------------------------
@@ -861,8 +857,8 @@ function alloy.remote(spec: any): Remote
 		})
 	end
 
-	-- Nothing the engine owns is touched until the first call, so a
-	-- module that declares a remote loads where no engine runs.
+	-- Outside a running engine, nothing the engine owns is touched until
+	-- the first read, so a module that declares a remote loads there.
 	local bound = false
 
 	local function bind()
@@ -908,14 +904,19 @@ function alloy.remote(spec: any): Remote
 			end
 			remote.call = answer
 			remote.wait = answer
+			-- No event arrives outside Roblox, so the drain stays empty.
+			local collected = record("collect")
+			remote.collect = function()
+				collected()
+				return function() end, { Connected = false, Disconnect = function() end }
+			end
 
 			return
 		end
 
-		inst = remote_instance(spec.name, class)
-		remote.instance = inst
-
 		if run_service():IsServer() then
+			inst = server_instance(spec.name, class)
+			remote.instance = inst
 			if limiter then
 				game:GetService("Players").PlayerRemoving:Connect(function(player)
 					buckets[player] = nil
@@ -1003,31 +1004,98 @@ function alloy.remote(spec: any): Remote
 				end)
 			end
 		else
+			-- `bind` runs inside `__index`, and Roblox cannot yield there,
+			-- so the client only looks for the instance here. When it is
+			-- not there yet, a thread of its own waits for it, and each
+			-- send or connect waits in `queue`. The queue runs in order,
+			-- so the fires reach the server in the order the code made them.
+			local queue = {}
+			local function when_ready(fn)
+				if queue then
+					table.insert(queue, fn)
+				else
+					fn()
+				end
+			end
+			local function arrived(found)
+				inst = found
+				remote.instance = found
+				-- A queued call resumes its own thread, which can queue
+				-- more work. The index loop runs that work too, in order.
+				local i = 1
+				while i <= #queue do
+					queue[i]()
+					i += 1
+				end
+				queue = nil
+			end
+			local folder = replicated_storage():FindFirstChild("AlloyRemotes")
+			local found = folder and folder:FindFirstChild(spec.name)
+			if found then
+				arrived(found)
+			else
+				task_lib.spawn(function()
+					arrived(replicated_storage():WaitForChild("AlloyRemotes"):WaitForChild(spec.name))
+				end)
+			end
+
 			function remote.fire(...)
+				-- The pack runs now, so a value that does not fit raises
+				-- at the fire and not in the queue.
 				local out = outgoing(...)
-				inst:FireServer(table.unpack(out, 1, out.n))
+				when_ready(function()
+					inst:FireServer(table.unpack(out, 1, out.n))
+				end)
 			end
 			function remote.on(handler)
 				if is_function then
-					inst.OnClientInvoke = function(...)
-						local args = incoming(...)
-						if args == nil then
-							return nil
+					when_ready(function()
+						inst.OnClientInvoke = function(...)
+							local args = incoming(...)
+							if args == nil then
+								return nil
+							end
+							return handler(table.unpack(args, 1, args.n))
 						end
-						return handler(table.unpack(args, 1, args.n))
-					end
+					end)
 					return
 				end
-				return inst.OnClientEvent:Connect(function(...)
-					local args = incoming(...)
-					if args ~= nil then
-						handler(table.unpack(args, 1, args.n))
+				-- The engine connection can come later than this call, so
+				-- the handler gets a connection of the runtime's own.
+				local connection = { Connected = true }
+				local engine = nil
+				when_ready(function()
+					if not connection.Connected then
+						return
 					end
+					engine = inst.OnClientEvent:Connect(function(...)
+						local args = incoming(...)
+						if args ~= nil then
+							handler(table.unpack(args, 1, args.n))
+						end
+					end)
 				end)
+				function connection.Disconnect()
+					connection.Connected = false
+					if engine ~= nil then
+						engine:Disconnect()
+						engine = nil
+					end
+				end
+				return connection
 			end
 			function remote.call(...)
 				local out = outgoing(...)
 				return timed(function()
+					-- The Future's body runs in a thread of its own, so it
+					-- can wait here for the instance.
+					if queue then
+						local thread = coroutine.running()
+						when_ready(function()
+							task_lib.spawn(thread)
+						end)
+						coroutine.yield()
+					end
 					return inst:InvokeServer(table.unpack(out, 1, out.n))
 				end)
 			end
@@ -1056,6 +1124,19 @@ function alloy.remote(spec: any): Remote
 				return table.unpack(packed, 1, packed.n)
 			end)
 		end
+
+		--- The events since the last drain, in order, as `Signal.collect`
+		--- gives them, plus the connection that feeds the queue.
+		function remote.collect()
+			if is_function then
+				error(`{spec.name}: a remote function has no events to collect`, 2)
+			end
+			return Signal.collect({
+				Connect = function(_, handler)
+					return remote.on(handler)
+				end,
+			})
+		end
 	end
 
 	-- A read of any method binds the remote, so the first call is where
@@ -1067,6 +1148,14 @@ function alloy.remote(spec: any): Remote
 			return rawget(t, key)
 		end,
 	})
+
+	-- A running server makes the instance now, when the declaring module
+	-- loads. A client then finds every remote the server declares, also
+	-- one the server only fires. In edit mode nothing is made, so a
+	-- plugin or a story that loads the module does not change the place.
+	if not testing and game ~= nil and run_service():IsServer() and run_service():IsRunning() then
+		bind()
+	end
 
 	return (remote :: any) :: Remote
 end

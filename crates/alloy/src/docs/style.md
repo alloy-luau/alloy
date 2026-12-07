@@ -608,6 +608,20 @@ damage.Parent = ReplicatedStorage
 export remote Damage(target: Player, amount: number) from client
 ```
 
+A system that runs once a step reads a remote with `collect`, as `Signal.collect` reads a signal. Each loop drains the events that came since the last one. A `remote function` has no `collect`.
+
+```alloy
+export remote Jump(height: number) from client
+
+const jumps = Jump.collect()
+
+local function step()
+    for player, height in jumps do
+        print(player, height)
+    end
+end
+```
+
 `alloy doc remote` explains the declaration and the methods it gives.
 
 **Layout**

@@ -1115,6 +1115,13 @@ pub(crate) fn a_remote_offers_the_members_its_side_reaches() {
     assert!(fetch.holds("call", Some(Side::Client)));
     assert!(!fetch.holds("call", Some(Side::Server)));
 
+    // `collect` drains events on the handling side; a `remote function`
+    // answers each call and has none.
+    assert!(chat.holds("collect", Some(Side::Server)));
+    assert!(!chat.holds("collect", Some(Side::Client)));
+    assert!(toast.holds("collect", Some(Side::Client)));
+    assert!(!fetch.holds("collect", Some(Side::Server)));
+
     // A file with no side of its own sees both surfaces.
     assert!(chat.holds("fire", None) && chat.holds("on", None));
     assert!(!chat.holds("call", None));

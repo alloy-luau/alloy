@@ -614,6 +614,7 @@ impl RemoteSpec {
             "call" => self.answers && self.fires(side),
             "fire_all" | "fire_except" => self.from_server && self.fires(side),
             "on" | "once" | "wait" => self.handles(side),
+            "collect" => !self.answers && self.handles(side),
             "on_ratelimited" => self.ratelimited && self.handles(side),
             _ => true,
         }

@@ -833,6 +833,10 @@ impl<'s> Scan<'s> {
                         // No statement opens with a binary operator, so
                         // `return a` over `+ b` is one `return a + b`.
                         || BINARY_OPS.contains(&text)
+                        // The lexer splits `|>` in two, so the pipe needs
+                        // its own check. A line that opens with it holds
+                        // the next stage of the same value.
+                        || (text == "|" && self.at(j + 1, ">"))
                         // The `then` of an `if` expression goes on with
                         // it, as its `else` and `elseif` do above.
                         || (open_ifs > 0 && text == "then")

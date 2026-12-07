@@ -427,7 +427,9 @@ fn a_star_alias_of_an_alloy_module_hovers_as_the_module() {
 
     assert_eq!(
         hover("Ty from", "Ty").as_deref(),
-        Some("```alloy\nimport * as Ty from \"./types\"\n```\nExports: `Blade`, `Hit`, `Id`")
+        Some(
+            "```alloy\nimport * as Ty from \"./types\"\n```\n| Export | Kind |\n| --- | --- |\n| `Blade` | struct |\n| `Hit` | enum |\n| `Id` | type |"
+        )
     );
     assert_eq!(hover("Ty.Hit", "Ty"), hover("Ty from", "Ty"));
     // A member of another name, and a Luau module, keep the child's answer.
@@ -450,7 +452,9 @@ fn a_star_alias_of_a_self_import_hovers_in_an_init_script() {
 
     assert_eq!(
         hover("init.server.aly").as_deref(),
-        Some("```alloy\nimport * as M from '@self/a'\n```\nExports: `A`")
+        Some(
+            "```alloy\nimport * as M from '@self/a'\n```\n| Export | Kind |\n| --- | --- |\n| `A` | value |"
+        )
     );
     assert_eq!(hover("main.aly"), None);
 
@@ -479,7 +483,7 @@ fn a_star_alias_lists_a_name_passed_on_with_export_from() {
     assert_eq!(
         star_module_hover(src, "Game", 12, Some(&dir.join("main.aly")), &[]).as_deref(),
         Some(
-            "```alloy\nimport * as Game from './game/scoring'\n```\nExports: `BONUS`, `Scored`, `Count`"
+            "```alloy\nimport * as Game from './game/scoring'\n```\n| Export | Kind |\n| --- | --- |\n| `BONUS` | value |\n| `Scored` | type |\n| `Count` | type |"
         )
     );
 

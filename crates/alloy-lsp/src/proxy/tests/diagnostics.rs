@@ -2054,20 +2054,10 @@ pub(crate) fn a_lambda_body_over_lines_draws_no_layout_lint() {
     // checker measures `a` against that `return`. A badly indented
     // statement the source wrote still reports.
     let src = "local function on(f: (number, number) -> ()) end\non(\n  |a: number, b: number| print(\n    a,\n    b\n  )\n)\nlocal x = 1 +\n2\nprint(x)\n";
-    let options = EmitOptions {
-        fflags: alloy::fflags::FFlags(
-            [(
-                alloy::fflags::LAMBDA_SYNTAX.name.to_string(),
-                alloy::fflags::FlagValue::Bool(true),
-            )]
-            .into(),
-        ),
-        ..EmitOptions::default()
-    };
     let doc = Doc::new(
         src.to_string(),
         1,
-        &options,
+        &EmitOptions::default(),
         &alloy::luaux::Config::default(),
         None,
     );

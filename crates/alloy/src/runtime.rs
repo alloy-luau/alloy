@@ -118,10 +118,11 @@ pub fn write(out: &Path) -> std::io::Result<()> {
 pub fn declaration_of_export(line: usize) -> Option<(&'static str, usize, usize)> {
     let text = FILES[0].1.lines().nth(line)?;
     let (name, module, is_type) = match text.strip_prefix("export type ") {
-        // `export type Result<T, E> = core.Result<T, E>`
+        // `export type Result<T, E> = core.Result<T, E>`. The last ` = `
+        // is the alias: `Future<T, R... = ()>` holds one in a default.
         Some(rest) => {
             let name = rest.split(['<', ' ']).next()?;
-            let module = rest.split_once(" = ")?.1.split('.').next()?;
+            let module = rest.rsplit_once(" = ")?.1.split('.').next()?;
 
             (name, module, true)
         }
@@ -302,6 +303,10 @@ mod tests {
             line.starts_with("export type Result<T, E> = ResultOk"),
             "{line}"
         );
+
+        let (rel, line) = declared("export type Future<T, R... = ()> = core.Future<T, R...>");
+        assert_eq!(rel, "std/core.luau");
+        assert!(line.starts_with("export type Future<"), "{line}");
 
         let (rel, line) = declared("export type NetResponse = net.NetResponse");
         assert_eq!(rel, "std/net.luau");

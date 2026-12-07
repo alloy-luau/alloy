@@ -1642,6 +1642,20 @@ pub(crate) fn keep_diagnostic(
         return false;
     }
 
+    // A lambda body over several lines: the checker measures the
+    // `return` the emit wrote, at a column the source never gave a
+    // statement. A badly indented statement of the source still reports.
+    if message.starts_with("MultiLineStatement")
+        && let Some(out) = &doc.output
+        && let Some(((sl, _), _)) = d.get("range").and_then(range_of)
+        && out
+            .emit_layout
+            .iter()
+            .any(|&b| alloy::directives::line_of(&doc.source, b as usize) == sl as usize)
+    {
+        return false;
+    }
+
     // `require(script.Parent)` resolves at runtime and names no path;
     // `raw_require` already says the checker cannot follow it.
     if message.contains("Unknown require")

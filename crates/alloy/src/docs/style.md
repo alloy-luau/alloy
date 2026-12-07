@@ -626,6 +626,21 @@ local function step()
 end
 ```
 
+Pass an array to `collect` to seed the queue. The drain gives each entry before any live event. An entry is the first value of its event, so a seeded event on the server is a player with no payload. Use it to loop over the players already in the game, then the new ones.
+
+```alloy
+import { Signal } from "@alloy/std/signal"
+
+local Players = game:GetService("Players")
+const joined = Signal.collect(Players.PlayerAdded, Players:GetPlayers())
+
+local function step()
+    for player in joined do
+        print(player.Name)
+    end
+end
+```
+
 `alloy doc remote` explains the declaration and the methods it gives.
 
 **Layout**

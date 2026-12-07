@@ -39,6 +39,15 @@ describe("remote", function()
 		connection:Disconnect()
 	end)
 
+	it("a collect outside Roblox drains only its initial entries", function()
+		local remote = ping()
+		local drain = remote.collect({ 1, 2 })
+		expect(remote.calls[1].args[1]).toEqual({ 1, 2 })
+		expect(drain()).toBe(1)
+		expect(drain()).toBe(2)
+		expect(drain()).toBe(nil)
+	end)
+
 	it("raises at the fire when a value does not fit its width", function()
 		local heal = alloy.remote({
 			name = "Heal",
@@ -248,6 +257,34 @@ describe("remote on a server", function()
 		remote.instance.deliver(a, 3)
 		leave_world()
 		expect(drain()).toBe(nil)
+	end)
+
+	it("collect drains the initial entries before the live events", function()
+		server_world()
+		local remote = event("Seeded", {})
+		local a, b = { Name = "a" }, { Name = "b" }
+		local drain, connection = remote.collect({ a })
+		remote.instance.deliver(b, 2)
+		local seen = {}
+		for player, n in drain do
+			table.insert(seen, `{player.Name}{n}`)
+		end
+		connection:Disconnect()
+		leave_world()
+		expect(table.concat(seen, " ")).toBe("anil b2")
+	end)
+
+	it("collect with an empty array drains only the live events", function()
+		server_world()
+		local remote = event("SeededEmpty", {})
+		local drain, connection = remote.collect({})
+		expect(drain()).toBe(nil)
+		remote.instance.deliver({ Name = "a" }, 1)
+		local player, n = drain()
+		connection:Disconnect()
+		leave_world()
+		expect(player.Name).toBe("a")
+		expect(n).toBe(1)
 	end)
 
 	it("collect refuses a remote function", function()

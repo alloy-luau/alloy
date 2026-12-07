@@ -2359,3 +2359,20 @@ print(wrong, words, drifts, texts)
         bad[3]
     );
 }
+
+/// `Signal.collect` and a remote's `collect` take an array of initial
+/// entries. An entry is the first value of an event, so the checker
+/// reads the array as that type and refuses another one.
+#[test]
+fn collect_takes_initial_entries_of_the_first_value_type() {
+    let good = "import { Signal } from \"@alloy/std/signal\"\n\nexport remote Score(points: number) from server\n\nlocal changed: Signal<number, string> = Signal.new()\nlocal drain = Signal.collect(changed, [ 1, 2 ])\nlocal id: number, name: string = drain()\nlocal Players = game:GetService(\"Players\")\nlocal joined = Signal.collect(Players.PlayerAdded, Players:GetPlayers())\nlocal plain = Signal.collect(changed)\nlocal scores = Score.collect([ 3, 4 ])\nlocal unseeded = Score.collect()\nprint(id, name, joined, plain, scores, unseeded)\n";
+    analyze(good, "collect-initial-good");
+
+    let bad = "import { Signal } from \"@alloy/std/signal\"\n\nexport remote Score(points: number) from server\n\nlocal changed: Signal<number> = Signal.new()\nlocal drain = Signal.collect(changed, [ \"a\" ])\nlocal scores = Score.collect([ \"b\" ])\nprint(drain, scores)\n";
+    let Some(reported) = reports(bad, "collect-initial-bad") else {
+        return;
+    };
+    assert_eq!(reported.len(), 2, "{reported:?}");
+    assert!(reported[0].contains("(6,"), "{reported:?}");
+    assert!(reported[1].contains("(7,"), "{reported:?}");
+}

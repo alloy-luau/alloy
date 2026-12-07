@@ -116,7 +116,7 @@ export type Remote = {
 	once: (handler: (...any) -> ...any) -> any,
 	on_ratelimited: (handler: (...any) -> ...any) -> any,
 	wait: () -> Future<any, ...any>,
-	collect: () -> ((...any) -> ...any, any),
+	collect: (initial: { any }?) -> ((...any) -> ...any, any),
 }
 
 -- ---------------------------------------------------------------------------
@@ -904,11 +904,16 @@ function alloy.remote(spec: any): Remote
 			end
 			remote.call = answer
 			remote.wait = answer
-			-- No event arrives outside Roblox, so the drain stays empty.
+			-- No event arrives outside Roblox, so the drain holds only
+			-- the initial entries.
 			local collected = record("collect")
-			remote.collect = function()
-				collected()
-				return function() end, { Connected = false, Disconnect = function() end }
+			remote.collect = function(...)
+				collected(...)
+				return Signal.collect({
+					Connect = function()
+						return { Connected = false, Disconnect = function() end }
+					end,
+				}, (...))
 			end
 
 			return
@@ -1127,7 +1132,8 @@ function alloy.remote(spec: any): Remote
 
 		--- The events since the last drain, in order, as `Signal.collect`
 		--- gives them, plus the connection that feeds the queue.
-		function remote.collect()
+		--- `initial` seeds the queue as it does for `Signal.collect`.
+		function remote.collect(initial)
 			if is_function then
 				error(`{spec.name}: a remote function has no events to collect`, 2)
 			end
@@ -1135,7 +1141,7 @@ function alloy.remote(spec: any): Remote
 				Connect = function(_, handler)
 					return remote.on(handler)
 				end,
-			})
+			}, initial)
 		end
 	end
 

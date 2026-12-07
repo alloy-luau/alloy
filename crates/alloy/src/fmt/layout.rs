@@ -616,16 +616,25 @@ impl<'s> Formatter<'s> {
             let mut depth = 0i32;
             let mut marks = Vec::new();
             // `<<` is a bracket group, and a group that broke holds
-            // newlines. A plain `<` still ends at the line.
+            // newlines. A plain `<` still ends at the line, but not in a
+            // bracket inside it: `Map<K, {` breaks its table when the line
+            // runs past the width, and the next run must read it again.
             let group = it.is("<<");
+            let mut nest = 0i32;
 
             for (j, t) in self.items.iter().enumerate().skip(i) {
-                if (t.newlines_before > 0 && j != i && !group)
+                if (t.newlines_before > 0 && j != i && !group && nest <= 0)
                     || t.is("then")
                     || t.is("do")
                     || (t.is("=") && depth == 0)
                 {
                     break;
+                }
+
+                if t.is("(") || t.is("{") || t.is("[") {
+                    nest += 1;
+                } else if t.is(")") || t.is("}") || t.is("]") {
+                    nest -= 1;
                 }
 
                 if t.is("<") || t.is("<<") {

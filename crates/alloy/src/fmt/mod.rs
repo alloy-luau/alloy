@@ -1771,6 +1771,17 @@ mod tests {
         assert_eq!(fmt(&hug), hug);
     }
 
+    /// A table type in type arguments breaks when the line runs past
+    /// the width. The second run read the `<` of the broken line as a
+    /// comparison and wrote `Map < Instance, {`.
+    #[test]
+    fn type_arguments_hold_a_broken_table() {
+        let src = "local function landings(): HashMap<Instance, { position: Vector3, normal: Vector3, size: number, time: number }>\nend\n";
+        let want = "local function landings(): HashMap<Instance, {\n  position: Vector3,\n  normal: Vector3,\n  size: number,\n  time: number,\n}>\nend\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
     /// The width check stopped at the closer of the group, so `: Part`
     /// after a parameter list ran past the column. It now counts the
     /// line up to the next place the line can break.

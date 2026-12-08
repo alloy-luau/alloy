@@ -1,7 +1,0 @@
-{
-  "languageMode": "strict",
-  "aliases": {
-    "alloy": "./build/alloy",
-    "alloy_root": "."
-  }
-}

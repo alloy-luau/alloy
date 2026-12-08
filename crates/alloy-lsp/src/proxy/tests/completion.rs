@@ -4862,3 +4862,86 @@ pub(crate) fn a_contract_condition_decides_the_members_it_offers() {
     );
     assert_eq!(labels("false", fields), [] as [&str; 0]);
 }
+
+/// Off the Roblox target, completion offers no syntax only Roblox runs:
+/// the remote keywords and attributes, `@game`, the Roblox classes, and
+/// the std modules that call Roblox services. A name the file declares
+/// stays, even one spelled `message`.
+#[test]
+fn roblox_only_items_drop_by_kind_and_source() {
+    let mut result = json!([
+        { "label": "remote", "kind": 14 },
+        { "label": "message", "kind": 6 },
+        { "label": "ratelimit", "kind": 14 },
+        { "label": "@game", "kind": 9 },
+        { "label": "Part", "kind": 7, "detail": "roblox" },
+        { "label": "Frame", "kind": 7, "detail": "Roblox class" },
+        { "label": "Net", "kind": 7, "detail": "alloy:std:net" },
+        { "label": "HashMap", "kind": 7, "detail": "alloy:std:collections" },
+        { "label": "case", "kind": 14, "detail": "Alloy keyword" },
+    ]);
+    crate::proxy::completion::drop_roblox_items(&mut result);
+    let kept: Vec<&str> = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, ["message", "HashMap", "case"]);
+
+    let mut listed =
+        json!({ "isIncomplete": false, "items": [{ "label": "parallel", "kind": 14 }] });
+    crate::proxy::completion::drop_roblox_items(&mut listed);
+    assert_eq!(listed["items"], json!([]));
+}
+
+/// The filter reads the `[target]` of the file's project. A completion
+/// request about a `lune` file gets an answer with no Roblox items, and
+/// one about a file with no `[target]` gets them all.
+#[test]
+fn the_target_of_the_project_decides_the_roblox_items() {
+    use super::documents::Recorder;
+    use std::sync::{Arc, Mutex};
+
+    let answer = |toml: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "alloy-target-{}-{}",
+            std::process::id(),
+            toml.len()
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("alloy.toml"), toml).unwrap();
+        std::fs::write(dir.join("src/main.aly"), "\n").unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let server = Arc::new(Server::new(
+            Box::new(std::io::sink()),
+            Box::new(Recorder(Arc::clone(&log))),
+            Vec::new(),
+            None,
+        ));
+        let uri = path_to_uri(&dir.join("src/main.aly"));
+        server.open_doc(&uri, "\n".to_string(), 1, true);
+        log.lock().unwrap().clear();
+
+        server.handle_client(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "textDocument/completion",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 0 } },
+        }));
+        // The child's answer, as luau-lsp and the proxy's own items give it.
+        server.respond(
+            &json!(7),
+            json!([{ "label": "remote", "kind": 14 }, { "label": "local", "kind": 14 }]),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+
+        text.contains("\"remote\"")
+    };
+
+    assert!(!answer(
+        "[build]\nin = \"src\"\nout = \"build\"\n\n[target]\nplatform = \"lune\"\n"
+    ));
+    assert!(answer("[build]\nin = \"src\"\nout = \"build\"\n"));
+}

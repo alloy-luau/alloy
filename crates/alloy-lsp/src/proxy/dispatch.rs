@@ -42,6 +42,11 @@ pub struct Server {
     /// How many documents this server compiled. The speed tests read
     /// it: one key compiles one document, whatever imports it.
     pub(crate) compiles: std::sync::atomic::AtomicUsize,
+    /// The ids of the completion requests about a file whose `[target]`
+    /// is not Roblox. `to_client` drops the Roblox-only items from the
+    /// answer to each. The answer leaves from many places, and every one
+    /// goes through `to_client`.
+    pub(crate) off_target: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Server {
@@ -71,6 +76,7 @@ impl Server {
             reads,
             held: Mutex::new(None),
             compiles: std::sync::atomic::AtomicUsize::new(0),
+            off_target: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -186,11 +192,40 @@ impl Server {
     }
 
     pub(crate) fn to_client(&self, message: &Value) {
+        let off_target = message.get("id").map(id_key).is_some_and(|k| {
+            self.off_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&k)
+        });
+        let filtered;
+        let message = match off_target && message.get("result").is_some() {
+            true => {
+                let mut m = message.clone();
+                super::completion::drop_roblox_items(&mut m["result"]);
+                filtered = m;
+                &filtered
+            }
+
+            false => message,
+        };
         let mut w = self.client_out.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Err(e) = crate::rpc::write_message(&mut *w, message) {
             log::error(&format!("write to client failed: {e}"));
         }
+    }
+
+    /// Whether a file builds for Roblox: the `[target] platform` of the
+    /// nearest `alloy.toml`, Roblox when there is none.
+    pub(crate) fn roblox_target(&self, uri: &str) -> bool {
+        let Some(path) = uri_to_path(uri) else {
+            return true;
+        };
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        st.config_at(path.parent().unwrap_or(&path))
+            .is_none_or(|p| p.1.target.platform.is_roblox())
     }
 
     pub(crate) fn respond(&self, id: &Value, result: Value) {
@@ -861,6 +896,16 @@ impl Server {
 
                 if m == "textDocument/completion" {
                     self.ask_receiver(&uri, &message);
+                }
+
+                if m == "textDocument/completion"
+                    && let Some(id) = message.get("id")
+                    && !self.roblox_target(&uri)
+                {
+                    self.off_target
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id_key(id));
                 }
 
                 // An ingot's hover comes first: a class in a `.alx` string

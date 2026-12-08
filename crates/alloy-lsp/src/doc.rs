@@ -1391,21 +1391,10 @@ local r = b?.
     #[test]
     fn a_dangling_member_in_a_lambda_maps_into_its_function() {
         let src = "local function f(pets: { string })\n    const names = |p: string| p.\n    print(pets, names)\nend\nprint(f)\n";
-        let options = EmitOptions {
-            fflags: alloy::fflags::FFlags(
-                [(
-                    alloy::fflags::LAMBDA_SYNTAX.name.to_string(),
-                    alloy::fflags::FlagValue::Bool(true),
-                )]
-                .into_iter()
-                .collect(),
-            ),
-            ..EmitOptions::default()
-        };
         let doc = Doc::new(
             src.to_string(),
             1,
-            &options,
+            &EmitOptions::default(),
             &alloy::luaux::Config::default(),
             None,
         );

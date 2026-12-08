@@ -349,8 +349,6 @@ impl<'s> Desugar<'s> {
     `expr_in_place`.
     */
     pub(crate) fn expr(&mut self, e: &Expr) {
-        self.check_std_addition(e);
-
         // `Step.fire(actor)` and `Step.on(handler)` of a message: the
         // checks run in both artifacts, and the ship artifact rewrites
         // the call in `expr_node`.
@@ -459,7 +457,7 @@ impl<'s> Desugar<'s> {
                 self.message_call(e);
             }
 
-            Expr::Pipe { op, .. } => self.pipe_expr(e, *op),
+            Expr::Pipe { .. } => self.pipe_expr(e),
 
             Expr::Comprehension(c) => self.comprehension(e, c),
 
@@ -1189,18 +1187,6 @@ impl<'s> Desugar<'s> {
             && !self.enums.contains_key(&n)
             && self.alias_head(&n).is_none()
         {
-            if !self.options.fflags.on(&crate::fflags::SUPERTYPES) {
-                self.diagnose(
-                    name,
-                    &format!(
-                        "`is {n}` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                        crate::fflags::SUPERTYPES.name
-                    ),
-                );
-
-                return "false".to_string();
-            }
-
             let std = self.std();
             let test = format!("{std}.kind({x}) == \"{n}\"");
 
@@ -2897,8 +2883,8 @@ fn reads_field(e: &Expr) -> bool {
     }
 }
 
-/// The kinds `is` tests under the `AlloyExperimentalSupertypes` flag: a
-/// struct, an enum, and a value a struct made.
+/// The kinds of Alloy's own declarations that `is` tests: a struct, an
+/// enum, and a value a struct made.
 const SUPERTYPES: &[&str] = &["struct", "enum", "object"];
 
 /// The members of `Instance` itself: every child has them, whatever
@@ -3274,18 +3260,13 @@ mod tests {
         }
     }
 
-    /// The supertypes, behind their flag: `is struct`, `is enum`, and
-    /// `is object` ask the runtime for the kind of a value, and
-    /// `struct<T>`, `struct`, and `enum` are types of the std. Off, a
-    /// test reports and names the flag, and a type stays as written.
+    /// The supertypes: `is struct`, `is enum`, and `is object` ask the
+    /// runtime for the kind of a value, and `struct<T>`, `struct`, and
+    /// `enum` are types of the std.
     #[test]
-    fn the_supertypes_test_and_type_under_their_flag() {
+    fn the_supertypes_test_and_type() {
         let src = "struct Point\n    x: number\nend\nlocal function f(class: struct<Point>, any_class: struct, e: enum, v: unknown)\n    print(class, any_class, e, v is struct, v is enum, v is not object)\nend\nprint(f)\n";
-        let options = EmitOptions {
-            fflags: toml::from_str("AlloyExperimentalSupertypes = true").unwrap(),
-            ..EmitOptions::default()
-        };
-        let out = crate::compile_with(src, &options).unwrap();
+        let out = crate::compile(src).unwrap();
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
         for want in [
@@ -3295,25 +3276,9 @@ mod tests {
             assert!(out.ship.contains(want), "{want}\n{}", out.ship);
         }
 
-        let off = crate::compile(src).unwrap();
-        assert!(
-            off.ship
-                .contains("(class: struct<Point>, any_class: struct, e: enum, v: unknown)"),
-            "{}",
-            off.ship
-        );
-        let messages: Vec<&str> = off.diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(messages.len(), 3, "{messages:?}");
-        assert!(
-            messages[0]
-                .starts_with("`is struct` is not final; set `AlloyExperimentalSupertypes = true`"),
-            "{messages:?}"
-        );
-
         // A type the file declares under one of the words is that type.
-        let own = crate::compile_with(
+        let own = crate::compile(
             "struct object\n    x: number\nend\nlocal function g(v: unknown)\n    return v is object\nend\nprint(g)\n",
-            &options,
         )
         .unwrap();
         assert!(own.ship.contains("getmetatable("), "{}", own.ship);

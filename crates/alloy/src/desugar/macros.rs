@@ -1023,7 +1023,7 @@ impl<'s> Desugar<'s> {
             // `Enum.Name` reads as. The compiler knows the variants of
             // an enum this file declares or imports, and of no other
             // value, so the argument is the name of one.
-            ("each", 1) if self.options.fflags.on(&crate::fflags::ENUM_EACH) => {
+            ("each", 1) => {
                 let path = sources[0].trim().to_string();
 
                 // A namespace member reads under its full name, so the
@@ -1054,18 +1054,6 @@ impl<'s> Desugar<'s> {
                         self.any_cast("nil")
                     }
                 }
-            }
-
-            ("each", 1) => {
-                self.diagnose(
-                    span,
-                    &format!(
-                        "`$each` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                        crate::fflags::ENUM_EACH.name
-                    ),
-                );
-
-                self.any_cast("nil")
             }
 
             // `$matches(value, Pattern)`: the match with one arm, as a
@@ -1210,15 +1198,11 @@ impl<'s> Desugar<'s> {
 #[cfg(test)]
 mod tests {
     /// `$each(Enum)` is the items of the enum in the order it declares
-    /// them, behind its flag. Off, the call reports and names the flag.
+    /// them.
     #[test]
-    fn each_lists_the_items_of_an_enum_under_its_flag() {
+    fn each_lists_the_items_of_an_enum() {
         let src = "enum C as\n    Tag\n    Value(unknown)\n    Other\nend\nlocal xs = $each(C)\nlocal ys = $each(print)\nprint(xs, ys)\n";
-        let options = crate::EmitOptions {
-            fflags: toml::from_str("AlloyExperimentalEnumEach = true").unwrap(),
-            ..crate::EmitOptions::default()
-        };
-        let out = crate::compile_with(src, &options).unwrap();
+        let out = crate::compile(src).unwrap();
         assert!(
             out.ship
                 .contains("local xs = __alloy.Array.from({ C.Tag, C.Value, C.Other })"),
@@ -1230,14 +1214,6 @@ mod tests {
             on,
             ["`$each` takes the name of an enum; `print` is not one this file declares or imports"]
         );
-
-        let off = messages(src);
-        assert!(
-            off.iter().all(|m| m
-                == "`$each` is not final; set `AlloyExperimentalEnumEach = true` under `[fflags]` in alloy.toml to use it"),
-            "{off:?}"
-        );
-        assert_eq!(off.len(), 2);
     }
 
     fn messages(src: &str) -> Vec<String> {

@@ -8,8 +8,7 @@
 //! once, so the parts of the statement keep the order the source gives
 //! them.
 //!
-//! The feature sits behind `AlloyExperimentalPipeOperator`. The RFC is
-//! `syntax-pipe-operator` in alloy-luau/rfcs.
+//! The RFC is `syntax-pipe-operator` in alloy-luau/rfcs.
 
 use alloy_syntax::ast::{Expr, IndexKey, Stmt, TokSpan};
 
@@ -82,10 +81,6 @@ fn plain_target(e: &Expr) -> bool {
 }
 
 impl<'s> Desugar<'s> {
-    fn pipes_on(&self) -> bool {
-        self.options.fflags.on(&crate::fflags::PIPE_OPERATOR)
-    }
-
     /// The stage local a `_` reads, when `name` is the piped value here.
     pub(crate) fn topic_read(&mut self, name: &str) -> Option<String> {
         if name != "_" {
@@ -195,22 +190,8 @@ impl<'s> Desugar<'s> {
 
     /// A pipe in an expression. The stage locals go inside a function
     /// the expression calls at once.
-    pub(crate) fn pipe_expr(&mut self, e: &Expr, op: TokSpan) {
+    pub(crate) fn pipe_expr(&mut self, e: &Expr) {
         let anchor = self.byte_start(e.span());
-
-        if !self.pipes_on() {
-            self.diagnose(
-                op,
-                &format!(
-                    "`|>` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::PIPE_OPERATOR.name
-                ),
-            );
-            let nil = self.any_cast("nil");
-            self.generate(anchor, &nil);
-
-            return;
-        }
 
         // A closure reads no `...` of the function around it.
         let (open, close) = if super::any_part(e, &|x| matches!(x, Expr::Vararg(_))) {
@@ -230,10 +211,6 @@ impl<'s> Desugar<'s> {
     /// at: the one value of a plain `local`, `const`, or `return`, or of
     /// an assignment to one plain target.
     pub(crate) fn hoisted_pipe<'e>(&self, stmt: &'e Stmt) -> Option<(u32, &'e Expr)> {
-        if !self.pipes_on() {
-            return None;
-        }
-
         let value = match stmt {
             Stmt::Local(l)
                 if !l.exported
@@ -292,12 +269,7 @@ impl<'s> Desugar<'s> {
 #[cfg(test)]
 mod tests {
     fn compiled(src: &str) -> crate::Output {
-        let options = crate::EmitOptions {
-            fflags: toml::from_str("AlloyExperimentalPipeOperator = true").unwrap(),
-            ..crate::EmitOptions::default()
-        };
-
-        crate::compile_with(src, &options).unwrap()
+        crate::compile(src).unwrap()
     }
 
     fn messages(out: &crate::Output) -> Vec<&str> {
@@ -404,17 +376,5 @@ mod tests {
 
         let out = compiled("local a = 1 |>\n");
         assert_eq!(messages(&out), ["expected an expression after `|>`"]);
-    }
-
-    /// With the flag off the operator reports and names the flag.
-    #[test]
-    fn a_pipe_needs_its_flag() {
-        let out = crate::compile("local a = 1 |> _ + 1\nprint(a)\n").unwrap();
-        assert_eq!(
-            messages(&out),
-            [
-                "`|>` is not final; set `AlloyExperimentalPipeOperator = true` under `[fflags]` in alloy.toml to use it"
-            ]
-        );
     }
 }

@@ -24,7 +24,7 @@ default. The branch can then release at any time, with the feature
 unfinished.
 
 The name of a flag starts with `Alloy`, as a Luau flag starts with
-`Luau`: `AlloyNativeIfLocal`, `AlloyExperimentalWalrusSyntax`.
+`Luau`: `AlloyNativeIfLocal`, `AlloyExperimentalStringMethods`.
 
 A feature that adds syntax takes two flags, so a wrong report points at
 one layer:

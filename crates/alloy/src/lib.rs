@@ -891,6 +891,11 @@ mod tests {
         // holds for `f(a<b, c>(a))`, two values to Luau.
         let single = "local function id<T>(x: T): T return x end\nlocal v = id<number>(5)\nlocal a, b, c = 1, 2, 3\nprint(v, id(a<b, c>(a)))\n";
         assert!(messages(single).is_empty(), "{:?}", messages(single));
+
+        // A comparison after the call is no chained comparison either.
+        let after = "local function id<T>(x: T): T return x end\nprint(id<number>(5) < 10, id<number>(5) >= 1)\n";
+        assert!(messages(after).is_empty(), "{:?}", messages(after));
+
         let out = compile(single).unwrap();
         let hits: Vec<(&str, &str)> = out
             .lints

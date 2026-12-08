@@ -153,13 +153,7 @@ impl Desugar<'_> {
             }
 
             Stmt::Local(l) if l.using => {
-                if !self.options.fflags.on(&crate::fflags::USING_SYNTAX) {
-                    let report = format!(
-                        "`using` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                        crate::fflags::USING_SYNTAX.name
-                    );
-                    self.diagnose(l.keyword, &report);
-                } else if self.function_depth == 0 {
+                if self.function_depth == 0 {
                     self.diagnose(
                         l.keyword,
                         "`using` drops its value when its function ends, and no function is open here; put it in a function",
@@ -174,13 +168,7 @@ impl Desugar<'_> {
             Stmt::Defer { block, span } => {
                 let word = TokSpan::new(span.start as usize, span.start as usize + 1);
 
-                if !self.options.fflags.on(&crate::fflags::DEFER_SYNTAX) {
-                    let report = format!(
-                        "`defer` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                        crate::fflags::DEFER_SYNTAX.name
-                    );
-                    self.diagnose(word, &report);
-                } else if self.function_depth == 0 {
+                if self.function_depth == 0 {
                     self.diagnose(
                         word,
                         "`defer` runs when its function ends, and no function is open here; put it in a function",
@@ -246,32 +234,17 @@ impl Desugar<'_> {
         // Every function body passes here once, the literal a spawner
         // takes too. The reports of a `function*` and of a lambda sit
         // here and not in the emit, which may run twice.
-        if let Some(star) = body.generator {
-            if !self.options.fflags.on(&crate::fflags::GENERATOR_SYNTAX) {
-                let report = format!(
-                    "`function*` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::GENERATOR_SYNTAX.name
-                );
-                self.diagnose(star, &report);
-            } else if let Some(a) = body.is_async {
-                self.diagnose(
-                    a,
-                    "a generator cannot be `async`; its reader resumes it, and a Future resumes on its own",
-                );
-            }
+        if body.generator.is_some()
+            && let Some(a) = body.is_async
+        {
+            self.diagnose(
+                a,
+                "a generator cannot be `async`; its reader resumes it, and a Future resumes on its own",
+            );
         }
 
         if body.generics.is_some() {
             self.generic_scope(body.span);
-        }
-
-        if body.lambda && !self.options.fflags.on(&crate::fflags::LAMBDA_SYNTAX) {
-            let report = format!(
-                "`|x| value` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                crate::fflags::LAMBDA_SYNTAX.name
-            );
-            let bar = TokSpan::new(body.span.start as usize, body.span.start as usize + 1);
-            self.diagnose(bar, &report);
         }
 
         for p in &body.params {
@@ -326,16 +299,6 @@ impl Desugar<'_> {
                 self.awaits_in_block(block, &Spot::Async);
 
                 return;
-            }
-
-            Expr::Bail { span, .. } if !self.options.fflags.on(&crate::fflags::BAIL_SYNTAX) => {
-                let word = TokSpan::new(span.start as usize, span.start as usize + 1);
-                let report = format!(
-                    "`?? {}` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    self.text_of(word),
-                    crate::fflags::BAIL_SYNTAX.name
-                );
-                self.diagnose(word, &report);
             }
 
             Expr::Call {

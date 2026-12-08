@@ -241,6 +241,7 @@ impl State {
         let held = Arc::new(alloy::build::type_cycle_cuts(
             &root,
             &self.project_sources(),
+            &super::documents::project_aliases(&root, Some(&root)),
         ));
         *self.type_cuts.borrow_mut() = Some(Arc::clone(&held));
 

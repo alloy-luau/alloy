@@ -1,11 +1,11 @@
 -- The types of a package, as a Luau project that installs it reads them.
 local __alloy = require("@alloy") local Named = {} export type Named = {
-read name: (self: any) -> string,
+    read name: (self: any) -> string,
 } Named.name = (nil :: any) :: (self: any) -> string
 
 local Point = {} Point.__index = Point export type Point = typeof(setmetatable(({} :: any) :: {
-x: number,
-y: number,
+    x: number,
+    y: number,
  }, Point)) setmetatable(Point, { __call = function(_, f: { x: number, y: number? }): Point if f.y == nil then local _y: number = 0 f.y = _y end return ((setmetatable(f, Point) :: any) :: Point) end }) function Point.new(f: { x: number, y: number? }): Point return Point(f) end Point.__tostring = function(s) return __alloy.show_struct("Point", s, { "x", "y" }) end
 
 do
@@ -35,7 +35,7 @@ local Tree = {} Tree.__index = Tree
 function Tree.is(v) return (type(v) == "table" and getmetatable(v) == Tree) end Tree.__tostring = function(v) return __alloy.show_variant("Tree", v) end export type Tree<T> = typeof(setmetatable(({} :: any) :: { tag: "Leaf", _1: T }, Tree)) | typeof(setmetatable(({} :: any) :: { tag: "Node", _1: Tree<T>, _2: Tree<T> }, Tree))
 
 local Grid = {} Grid.__index = Grid export type Grid = typeof(setmetatable(({} :: any) :: {
-rows: { number },
+    rows: { number },
  }, Grid)) setmetatable(Grid, { __call = function(_, f: { rows: { number } }): Grid  return ((setmetatable(f, Grid) :: any) :: Grid) end }) function Grid.new(f: { rows: { number } }): Grid return Grid(f) end Grid.__tostring = function(s) return __alloy.show_struct("Grid", s, { "rows" }) end
 
 do

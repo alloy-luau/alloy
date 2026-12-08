@@ -328,3 +328,21 @@ fn a_namespaced_struct_names_itself_over_a_shape_match() {
         Some("```luau\nlocal v2: A.T\n```".to_string())
     );
 }
+
+/// Every document lists the interfaces and namespaces it imports, so
+/// the workspace list holds each one many times. The fold walks the
+/// list for each table it prints, so each entry stays once, the first
+/// copy first.
+#[test]
+fn the_known_lists_keep_each_entry_once_in_order() {
+    let names = ["b", "a", "b", "c", "a"].map(String::from);
+
+    assert_eq!(
+        crate::proxy::state::first_of_each(names.iter()),
+        ["b", "a", "c"].map(String::from)
+    );
+    assert_eq!(
+        crate::proxy::state::first_of_each_hashed(names.iter()),
+        ["b", "a", "c"].map(String::from)
+    );
+}

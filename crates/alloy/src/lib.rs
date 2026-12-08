@@ -101,6 +101,12 @@ pub struct Output {
     /// the local that holds the value it passes on. The language server
     /// hovers the operator as that local.
     pub pipe_ops: Vec<(u32, String)>,
+    /// The bytes where luau-lsp's `MultiLineStatement` measures a
+    /// `return` that the emit writes after other text on its line, as in
+    /// a lambda. Each one starts a value on a later line than that
+    /// `return`. The source has no statement there, so the lint
+    /// measures the emit.
+    pub emit_layout: Vec<u32>,
 }
 
 /// One `import ... from "path"` of a file, or one data path with the
@@ -492,6 +498,7 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         parsed_clean,
         contract_gaps: rendered.contract_gaps,
         pipe_ops: rendered.pipe_ops,
+        emit_layout: rendered.emit_layout,
     })
 }
 
@@ -1606,7 +1613,7 @@ mod tests {
             out.check
         );
         assert!(
-            out.check.contains("type Counter = typeof(setmetatable(({} :: any) :: {\nread name: string,\n\n }, Counter)) type Counter__all = Counter & { count: number } & typeof(Counter__private)"),
+            out.check.contains("type Counter = typeof(setmetatable(({} :: any) :: {\n    read name: string,\n\n }, Counter)) type Counter__all = Counter & { count: number } & typeof(Counter__private)"),
             "{}",
             out.check
         );

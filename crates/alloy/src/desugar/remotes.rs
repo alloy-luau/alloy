@@ -1053,7 +1053,7 @@ impl<'s> Desugar<'s> {
                 format!("`{receiver}.{verb}` reaches the clients; only the server calls it")
             }
 
-            "on" | "once" | "wait" if !receives => {
+            "on" | "once" | "wait" | "collect" if !receives => {
                 format!("`{receiver}` goes from the {here}; the {here} cannot handle it")
             }
 
@@ -1602,12 +1602,24 @@ impl<'s> Desugar<'s> {
 
                 _ => vec!["any", "...any"],
             };
+            // A param type can hold a comma, so read the first value
+            // before the join.
+            let first = waited.first().copied().unwrap_or("any");
             let waited = match waited.is_empty() {
                 true => "any".to_string(),
 
                 false => waited.join(", "),
             };
             members.push(format!("wait: () -> {std}.Future<{waited}>"));
+            // `collect` queues events, so a `remote function`, which
+            // answers each call once, has none. The drain yields the
+            // handler's payload, as `Signal.collect` does. An initial
+            // entry is the first value of an event.
+            if !r.is_function {
+                members.push(format!(
+                    "collect: (initial: {{ {first} }}?) -> ((...any) -> ({waited}), {connection})"
+                ));
+            }
         }
 
         // The rate limit guards the client-to-server direction, so only
@@ -2234,6 +2246,21 @@ remote Chain(n: Node) from client
             "{}",
             two.check
         );
+    }
+
+    /// `collect` drains what the handler would get, the sender first on
+    /// the server, and only an event has it.
+    #[test]
+    fn a_remote_event_types_collect() {
+        let up = crate::compile("export remote Buy(offer_id: number) from client\n").unwrap();
+        assert!(
+            up.check
+                .contains("collect: (initial: { Player }?) -> ((...any) -> (Player, number), RBXScriptConnection)"),
+            "{}",
+            up.check
+        );
+        let asked = crate::compile("export remote function Ask(): number from client\n").unwrap();
+        assert!(!asked.check.contains("collect:"), "{}", asked.check);
     }
 
     /// `@unreliable` rides an UnreliableRemoteEvent, and Roblox drops a

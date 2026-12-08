@@ -1006,6 +1006,18 @@ mod tests {
         }
     }
 
+    /// The lexer splits `|>` in two, so a stage on its own line read as
+    /// a new statement after the `return`.
+    #[test]
+    fn a_returned_pipe_over_lines_stays_clean() {
+        let src = "local function edge(n: number): number\n    return double(n)\n        |> double(_)\n        |> double(_)\nend\n";
+        assert_eq!(names(src), Vec::<&str>::new());
+
+        // Code after the whole pipe still fires.
+        let dead = "local function edge(n: number): number\n    return double(n)\n        |> double(_)\n    print(n)\nend\n";
+        assert_eq!(names(dead), vec!["unreachable_code"]);
+    }
+
     /// A `return` whose value spans several lines is one statement, so
     /// no line of it is code after the jump. The broken form of a long
     /// `if` expression is the shape `alloy fmt` writes.

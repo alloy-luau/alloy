@@ -251,14 +251,48 @@ end
 --- The iterator takes `...any` and reads none of it. A generic `for`
 --- calls its iterator with the state and the control value, so one that
 --- took `()` would not fit the loop the line above writes.
-function Signal.collect<T...>(source: Signalish<T...>): ((...any) -> T..., SignalConnection)
+---
+--- `initial` seeds the queue. Each entry is one event, drained before
+--- any live event, in order. An entry is the first value of its event,
+--- so the other values of a multi-value event read nil. The queue fills
+--- before the connect, and Luau does not yield between the two, so no
+--- live event goes before the entries or between them.
+---
+--- Under deferred events, a player is in `Players:GetPlayers()` before
+--- its `PlayerAdded` runs. A live event whose first value is a seeded
+--- Instance is then a copy of its entry, and the queue drops it once.
+--- An event queued before the connect runs before a later `task.defer`,
+--- so the check stops there, and the set holds no player that leaves.
+function Signal.collect<T, R...>(
+	source: Signalish<(T, R...)>,
+	initial: { T }?
+): ((...any) -> (T, R...), SignalConnection)
 	local queue: { any } = {}
 	local head = 1
 	local tail = 0
+	local seeded: { [any]: true }? = nil
+	for _, value in initial or {} do
+		tail += 1
+		queue[tail] = { n = 1, value }
+		if typeof(value) == "Instance" then
+			seeded = seeded or {}
+			;(seeded :: any)[value] = true
+		end
+	end
 	local connection = connect_any(source :: any, function(...)
+		local first = ...
+		if seeded and seeded[first] then
+			seeded[first] = nil
+			return
+		end
 		tail += 1
 		queue[tail] = table.pack(...)
 	end)
+	if seeded then
+		task_lib.defer(function()
+			seeded = nil
+		end)
+	end
 	local function next_event()
 		if head > tail then
 			return
@@ -268,7 +302,7 @@ function Signal.collect<T...>(source: Signalish<T...>): ((...any) -> T..., Signa
 		head += 1
 		return table.unpack(event, 1, event.n)
 	end
-	return (next_event :: any) :: (...any) -> T..., (connection :: any) :: SignalConnection
+	return (next_event :: any) :: (...any) -> (T, R...), (connection :: any) :: SignalConnection
 end
 
 alloy.Signal = Signal

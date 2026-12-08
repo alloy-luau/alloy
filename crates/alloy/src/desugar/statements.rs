@@ -2106,6 +2106,7 @@ impl<'s> Desugar<'s> {
                     .value_sink
                     .clone()
                     .unwrap_or_else(|| "return ".to_string());
+                self.note_emit_layout(anchor, &r.values);
                 self.generate(anchor, &lead);
                 self.stitch(r.span, &stmt_children(stmt), |d, child| match child {
                     Child::Expr(e) => d.expr(e),
@@ -3504,6 +3505,33 @@ impl<'s> Desugar<'s> {
         self.try_targets.pop();
         self.ret_types.pop();
         (self.barrier, self.value_sink) = saved;
+    }
+
+    /// Records each value of a written-in `return` that starts on a later
+    /// line, when other text stands before the `return` on its line. The
+    /// walk stops at a nested block: its statements are the source's.
+    fn note_emit_layout(&mut self, anchor: u32, values: &[Expr]) {
+        let line_start = self.src[..anchor as usize].rfind('\n').map_or(0, |n| n + 1);
+
+        if self.src[line_start..anchor as usize].trim().is_empty() {
+            return;
+        }
+
+        let mut stack: Vec<&Expr> = values.iter().collect();
+
+        while let Some(e) = stack.pop() {
+            let at = self.byte_start(e.span());
+
+            if self.src[anchor as usize..at as usize].contains('\n') {
+                self.emit_layout.push(at);
+            }
+
+            stack.extend(expr_children(e).into_iter().filter_map(|c| match c {
+                Child::Expr(e) => Some(e),
+
+                _ => None,
+            }));
+        }
     }
 
     /// `|a, b| value` becomes `function(a, b) return value end`. The

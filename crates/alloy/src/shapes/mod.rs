@@ -45,7 +45,7 @@ pub use messages::{
 };
 
 /// The shapes a fold may name, over every open document.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Known {
     pub shapes: Vec<Shape>,
     pub interfaces: Vec<Interface>,
@@ -487,10 +487,10 @@ pub fn fold_value(value: &mut Value, known: &Known) {
     emitted.sort_unstable();
     emitted.dedup();
 
-    fold_strings(value, known, &emitted);
+    fold_strings(value, &FoldSet::new(known), &emitted);
 }
 
-fn fold_strings(value: &mut Value, known: &Known, emitted: &[&str]) {
+fn fold_strings(value: &mut Value, known: &FoldSet, emitted: &[&str]) {
     match value {
         Value::String(s) => {
             if s.contains(" & ")
@@ -512,11 +512,11 @@ fn fold_strings(value: &mut Value, known: &Known, emitted: &[&str]) {
                 || s.contains("Result3<")
                 || emitted.iter().any(|e| s.contains(e))
             {
-                *s = fold(s, known);
+                *s = fold_in(s, known);
             } else if s.contains('{') {
                 // The alias fold alone: a print with none of the marks
                 // above holds nothing the other folds read.
-                fold_package_aliases(s, known);
+                fold_package_aliases(s, &known.full);
             }
         }
 
@@ -677,54 +677,92 @@ fn subject_of(text: &str) -> Option<String> {
 /// shapes goes, and the head reads by name; then the enum unions and
 /// the Result unions.
 pub fn fold(text: &str, known: &Known) -> String {
-    // `Table type 'X' not compatible with type 'Y'` contrasts a value
-    // the reader wrote in place against the type it is going into. A
-    // `type` alias of the same shape, declared in another module, is
-    // no name they wrote, so the record stays a record here.
-    let narrowed;
-    let known = match text.contains("not compatible with type") {
-        true => {
-            narrowed = Known {
-                tables: known.tables.clone(),
-                shapes: known.shapes.clone(),
-                interfaces: known
-                    .interfaces
-                    .iter()
-                    .filter(|i| !i.alias)
-                    .cloned()
-                    .collect(),
-                namespaces: known.namespaces.clone(),
-                aliases: Vec::new(),
-            };
+    fold_in(text, &FoldSet::new(known))
+}
 
-            &narrowed
+/// The views of one `Known` that `fold` reads. A view clones every
+/// interface and namespace, 1,400 on whrp, so a fold that built one per
+/// string spent 83 ms on the hints of one file. A list of strings folds
+/// against one set, and each view is built at most once.
+pub struct FoldSet<'a> {
+    full: std::borrow::Cow<'a, Known>,
+    /// Without tables; narrowed; narrowed and without tables.
+    views: [std::cell::OnceCell<Known>; 3],
+}
+
+impl<'a> FoldSet<'a> {
+    pub fn new(known: impl Into<std::borrow::Cow<'a, Known>>) -> Self {
+        Self {
+            full: known.into(),
+            views: Default::default(),
         }
+    }
 
-        false => known,
-    };
-    // A plain table has no type name, so the fold matches its keys. Two
-    // tables with the same keys are two values: `local b = { walk = 5 }`
-    // is not `speeds` of another file. Only `self` in a method of the
-    // table is sure to be the table, so every other print keeps the
-    // shape. `local Provider: typeof(Provider)` also says nothing.
-    let without_tables;
-    let known = match subject_of(text).as_deref() {
-        Some("self") => known,
+    fn view(&self, narrow: bool, drop_tables: bool) -> &Known {
+        match (narrow, drop_tables) {
+            (false, false) => &self.full,
 
-        _ if known.tables.is_empty() => known,
+            (false, true) => self.views[0].get_or_init(|| without_tables(&self.full)),
 
-        _ => {
-            without_tables = Known {
-                tables: Vec::new(),
-                shapes: known.shapes.clone(),
-                interfaces: known.interfaces.clone(),
-                namespaces: known.namespaces.clone(),
-                aliases: known.aliases.clone(),
-            };
+            (true, false) => self.views[1].get_or_init(|| narrowed(&self.full)),
 
-            &without_tables
+            (true, true) => self.views[2].get_or_init(|| without_tables(self.view(true, false))),
         }
+    }
+}
+
+impl<'a> From<&'a Known> for std::borrow::Cow<'a, Known> {
+    fn from(known: &'a Known) -> Self {
+        std::borrow::Cow::Borrowed(known)
+    }
+}
+
+impl From<Known> for std::borrow::Cow<'_, Known> {
+    fn from(known: Known) -> Self {
+        std::borrow::Cow::Owned(known)
+    }
+}
+
+/// `Table type 'X' not compatible with type 'Y'` contrasts a value the
+/// reader wrote in place against the type it is going into. A `type`
+/// alias of the same shape, declared in another module, is no name they
+/// wrote, so the record stays a record there.
+fn narrowed(known: &Known) -> Known {
+    Known {
+        tables: known.tables.clone(),
+        shapes: known.shapes.clone(),
+        interfaces: known
+            .interfaces
+            .iter()
+            .filter(|i| !i.alias)
+            .cloned()
+            .collect(),
+        namespaces: known.namespaces.clone(),
+        aliases: Vec::new(),
+    }
+}
+
+/// A plain table has no type name, so the fold matches its keys. Two
+/// tables with the same keys are two values: `local b = { walk = 5 }` is
+/// not `speeds` of another file. Only `self` in a method of the table is
+/// sure to be the table, so every other print keeps the shape.
+fn without_tables(known: &Known) -> Known {
+    Known {
+        tables: Vec::new(),
+        ..known.clone()
+    }
+}
+
+/// `fold` against a set that a list of strings shares.
+pub fn fold_in(text: &str, set: &FoldSet) -> String {
+    let narrow = text.contains("not compatible with type");
+    // `local Provider: typeof(Provider)` also says nothing about a table.
+    let drop_tables = match subject_of(text).as_deref() {
+        Some("self") => false,
+
+        _ => !set.full.tables.is_empty(),
     };
+    let known = set.view(narrow, drop_tables);
     // The std spells the operand of `await` `Awaitable<T>`; the source
     // writes `Future<T>`, and the two are one type.
     let mut out = text

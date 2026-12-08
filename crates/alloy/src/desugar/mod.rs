@@ -564,8 +564,8 @@ pub struct Rendered {
     pub lints: Vec<Lint>,
     /// Output byte ranges to blank in the ship artifact.
     pub ship_blanks: Vec<(u32, u32)>,
-    /// The source byte ranges of those blanks: a type-only import, a
-    /// test.
+    /// The source byte ranges the ship artifact runs nothing of: a
+    /// blank, or a type-only import written as `any` aliases.
     pub ship_dropped: Vec<(u32, u32)>,
     /// Whether the file required the std.
     pub uses_std: bool,
@@ -578,6 +578,8 @@ pub struct Rendered {
     pub contract_gaps: Vec<ContractGap>,
     /// See [`crate::Output::pipe_ops`].
     pub pipe_ops: Vec<(u32, String)>,
+    /// See [`crate::Output::emit_layout`].
+    pub emit_layout: Vec<u32>,
     /// The byte each member name starts at that an attribute contract
     /// asks for. The contract fixes the name, so the naming lint leaves
     /// that member alone, and reads another member of the same name.
@@ -821,12 +823,14 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         pipe_next: 0,
         comp_next: 0,
         pipe_ops: Vec::new(),
+        emit_layout: Vec::new(),
         contract_names: HashSet::new(),
         field_body: HashMap::new(),
         method_body: HashMap::new(),
         type_members: HashMap::new(),
         renames: Vec::new(),
         ship_blanks: Vec::new(),
+        ship_erased: Vec::new(),
         top_imports: Vec::new(),
         head_requires: Vec::new(),
         structs: HashSet::new(),
@@ -1123,12 +1127,13 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         diagnostics: d.diagnostics,
         lints: d.lints,
         ship_blanks: out_blanks,
-        ship_dropped: blanks,
+        ship_dropped: blanks.into_iter().chain(d.ship_erased).collect(),
         uses_std: d.uses_std,
         ext_used: d.ext_hit,
         tests: d.test_names,
         contract_gaps: d.contract_gaps,
         pipe_ops: d.pipe_ops,
+        emit_layout: d.emit_layout,
         contract_names: d.contract_names,
     }
 }
@@ -1750,6 +1755,8 @@ struct Desugar<'s> {
     comp_next: u32,
     /// See [`crate::Output::pipe_ops`].
     pipe_ops: Vec<(u32, String)>,
+    /// See [`crate::Output::emit_layout`].
+    emit_layout: Vec<u32>,
     /// See [`Rendered::contract_names`].
     contract_names: HashSet<u32>,
     /// Where a member of a type goes, by the type's name: the span of
@@ -1770,6 +1777,9 @@ struct Desugar<'s> {
     renames: Vec<HashMap<String, String>>,
     /// Source ranges whose output the ship artifact blanks: type-only imports.
     ship_blanks: Vec<(u32, u32)>,
+    /// Source ranges of type-only imports that the ship render writes
+    /// as `any` aliases. No require runs there either.
+    ship_erased: Vec<(u32, u32)>,
     /// The source range of each top-level import and the names it binds.
     /// One that only tests read leaves the ship artifact with them.
     top_imports: Vec<(u32, u32, Vec<String>)>,
@@ -3025,6 +3035,11 @@ fn expr_needs_desugar(e: &Expr) -> bool {
         }
 
         Expr::Function { body, .. } if function_needs_rewrite(body) => return true,
+
+        // `a :: B :: C` takes parentheses; see `expr_node`.
+        Expr::TypeAssert { expr, .. } if matches!(expr.as_ref(), Expr::TypeAssert { .. }) => {
+            return true;
+        }
 
         Expr::Table { fields, .. } if fields.iter().any(|f| matches!(f, TableField::Spread(_))) => {
             return true;

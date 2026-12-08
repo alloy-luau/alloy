@@ -612,6 +612,35 @@ damage.Parent = ReplicatedStorage
 export remote Damage(target: Player, amount: number) from client
 ```
 
+A system that runs once a step reads a remote with `collect`, as `Signal.collect` reads a signal. Each loop drains the events that came since the last one. A `remote function` has no `collect`.
+
+```alloy
+export remote Jump(height: number) from client
+
+const jumps = Jump.collect()
+
+local function step()
+    for player, height in jumps do
+        print(player, height)
+    end
+end
+```
+
+Pass an array to `collect` to seed the queue. The drain gives each entry before any live event. An entry is the first value of its event, so a seeded event on the server is a player with no payload. Use it to loop over the players already in the game, then the new ones.
+
+```alloy
+import { Signal } from "@alloy/std/signal"
+
+local Players = game:GetService("Players")
+const joined = Signal.collect(Players.PlayerAdded, Players:GetPlayers())
+
+local function step()
+    for player in joined do
+        print(player.Name)
+    end
+end
+```
+
 `alloy doc remote` explains the declaration and the methods it gives.
 
 **Layout**

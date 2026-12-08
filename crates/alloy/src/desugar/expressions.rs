@@ -903,6 +903,19 @@ impl<'s> Desugar<'s> {
                 self.function_with_header(e.span(), body);
             }
 
+            // Luau takes one `::` after a simple expression, so
+            // `a :: B :: C` is a syntax error there. The inner cast
+            // takes parentheses.
+            Expr::TypeAssert { expr: inner, .. }
+                if matches!(inner.as_ref(), Expr::TypeAssert { .. }) =>
+            {
+                let inner_end = self.byte_end(inner.span());
+                self.generate(anchor, "(");
+                self.expr(inner);
+                self.generate(inner_end, ")");
+                self.copy(inner_end, self.byte_end(e.span()));
+            }
+
             _ => {
                 let children = expr_children(e);
 
@@ -1786,6 +1799,16 @@ impl<'s> Desugar<'s> {
             }
 
             None => self.expected_args_for(name),
+        };
+        // `new Signal<<A, B>>()` calls `Signal.new<T...>`, which takes a
+        // type pack, as the call form does.
+        let t = if n == "__alloy.Signal"
+            || (n == "Signal" && !self.is_local("Signal"))
+            || self.is_signal_alias(&n)
+        {
+            pack_type_args(&t)
+        } else {
+            t
         };
 
         match (args, init) {
@@ -3366,6 +3389,14 @@ mod tests {
         for want in ["Sig.new<<(number)>>()", "Sig.new<<(string)>>():Connect"] {
             assert!(out.check.contains(want), "{want}\n{}", out.check);
         }
+
+        // `new Signal<<A, B>>()` is the same call.
+        let src = "import { Signal as Sig } from \"@alloy/std/signal\"\nlocal s = new Signal<<Player, number>>()\nlocal t = new Sig<<number>>()\nprint(s, t)\n";
+        let out = crate::compile(src).unwrap();
+
+        for want in ["Signal.new<<(Player, number)>>()", "Sig.new<<(number)>>()"] {
+            assert!(out.check.contains(want), "{want}\n{}", out.check);
+        }
     }
 
     #[test]
@@ -3580,5 +3611,25 @@ mod tests {
             "{}",
             out.ship
         );
+    }
+
+    /// Luau takes one `::` after a simple expression. A cast of a cast
+    /// failed to parse there until the inner cast took parentheses.
+    #[test]
+    fn a_cast_of_a_cast_takes_parentheses() {
+        let src = "local y = workspace :: unknown :: Instance\nlocal z = (y :: any) :: Part\nlocal b = y is string :: boolean\nprint(z, b)\n";
+        assert!(messages(src).is_empty(), "{:?}", messages(src));
+
+        let out = crate::compile(src).unwrap();
+
+        for text in [&out.ship, &out.check] {
+            assert!(
+                text.contains("local y = (workspace :: unknown) :: Instance\n"),
+                "{text}"
+            );
+            assert!(text.contains("local z = (y :: any) :: Part\n"), "{text}");
+            assert!(text.contains(") :: boolean\n"), "{text}");
+            assert!(!text.contains(":: string :: boolean"), "{text}");
+        }
     }
 }

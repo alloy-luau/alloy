@@ -191,8 +191,8 @@ fn a_definitions_file_declares_every_type_global_and_runs_nothing() {
     for line in [
         "export type Plain = number",
         "export type Id = string",
-        "export type Iface = {\na: number,\n}",
-        "export type Rec = {\nc: number,\n}",
+        "export type Iface = {\n    a: number,\n}",
+        "export type Rec = {\n    c: number,\n}",
         "export type Mode = \"Fast\" | \"Slow\"",
         "export type Shape = { tag: \"Circle\", _1: number } | \"Dot\"",
     ] {
@@ -221,7 +221,7 @@ fn a_definitions_file_writes_arrays_as_tables_and_names_a_std_type() {
     for line in [
         "declare items: { number }",
         "declare names: { read [number]: string }",
-        "export type Bag = {\nslots: { Bag },\n}",
+        "export type Bag = {\n    slots: { Bag },\n}",
     ] {
         assert!(out.check.contains(line), "{line}\n{}", out.check);
     }

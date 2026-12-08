@@ -1448,9 +1448,9 @@ pub const MEMBERS: &[(&str, &[Member])] = &[
             Member {
                 name: "collect",
                 kind: MemberKind::Static,
-                signature: "Signal.collect<T...>(source: Signalish<T...>): ((...any) -> T..., SignalConnection)",
-                doc: "An iterator that drains the queued events of `source` in order, and the connection that feeds it. Disconnect it when the loop ends.",
-                example: "import { Signal } from \"@alloy/std/signal\"\n\nlocal changed = new Signal<<number>>()\nlocal events, conn = Signal.collect(changed)\nchanged:Fire(1)\nprint(events(), conn.Connected)",
+                signature: "Signal.collect<T, R...>(source: Signalish<(T, R...)>, initial: { T }?): ((...any) -> (T, R...), SignalConnection)",
+                doc: "An iterator that drains the queued events of `source` in order, and the connection that feeds it. Disconnect it when the loop ends. `initial` seeds the queue: each entry is one event, drained before any live event. An entry is the first value of its event, and the other values read nil.",
+                example: "import { Signal } from \"@alloy/std/signal\"\n\nlocal Players = game:GetService(\"Players\")\nlocal joined, conn = Signal.collect(Players.PlayerAdded, Players:GetPlayers())\nfor player in joined do\n    print(player.Name)\nend\nprint(conn.Connected)",
             },
             Member {
                 name: "Connect",
@@ -2177,17 +2177,24 @@ pub fn member_hover(owner: &str, m: &Member) -> String {
     )
 }
 
-/// A std type's overview with a line that names its members, which is
-/// what a hover on the type name shows.
+/// A std type's overview with a table of its members, which is what a
+/// hover on the type name shows. The module hover shows its exports the
+/// same way.
 pub fn type_markdown(key: &str) -> Option<String> {
     let text = lookup(key)?;
-    let names = member_names(key);
+    let list = members(key);
 
-    if names.is_empty() {
+    if list.is_empty() {
         return Some(text.to_string());
     }
 
-    let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    let rows: String = list
+        .iter()
+        .map(|m| format!("| `{}` | {} |\n", m.name, m.kind.name()))
+        .collect();
 
-    Some(format!("{text}\n\nMembers: {}", list.join(", ")))
+    Some(format!(
+        "{text}\n\n| Member | Kind |\n| --- | --- |\n{}",
+        rows.trim_end()
+    ))
 }

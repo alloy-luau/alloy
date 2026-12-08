@@ -20,6 +20,7 @@ pub struct Config {
     pub fmt: FmtConfig,
     pub flux: FluxConfig,
     pub roblox: RobloxConfig,
+    pub target: TargetConfig,
     pub test: TestConfig,
     pub project: Project,
     pub std: StdConfig,
@@ -880,6 +881,31 @@ impl FluxConfig {
             max_nesting: self.max_nesting,
             cognitive_complexity: self.cognitive_complexity,
         }
+    }
+}
+
+/// The `[target]` table: the runtime the project builds for.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct TargetConfig {
+    pub platform: Platform,
+}
+
+/// The runtime a project runs on. Roblox is the default. On any other
+/// platform the editor offers no syntax that only Roblox runs.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    #[default]
+    Roblox,
+    Lute,
+    Lune,
+    Luau,
+}
+
+impl Platform {
+    pub fn is_roblox(self) -> bool {
+        self == Platform::Roblox
     }
 }
 

@@ -510,6 +510,17 @@ pub const TABLES: &[Table] = &[
         open: None,
     },
     Table {
+        name: "target",
+        doc: "The runtime the project builds for. The RFC `config-platform-targets` describes the whole table; the editor reads `platform` today.",
+        keys: &[key(
+            "platform",
+            Ty::Choice(&["roblox", "lute", "lune", "luau"]),
+            r#""roblox""#,
+            "The runtime the project runs on. On any platform but `roblox`, completion offers no syntax that only Roblox runs: `remote`, `message`, the remote attributes, `@game` paths, the Roblox classes, and the `net` and `roblox` std modules.",
+        )],
+        open: None,
+    },
+    Table {
         name: "test",
         doc: "Where `alloy test` writes the specs: one lest spec per source with a `@test`, with everything the tests reach. `alloy doc test` explains it.",
         keys: &[

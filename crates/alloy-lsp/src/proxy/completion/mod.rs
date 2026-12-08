@@ -1908,6 +1908,58 @@ pub(crate) fn callable_signature(text: &str) -> Option<(String, Vec<String>)> {
     Some((label, payload_types(&head[open..=close])))
 }
 
+/// The keywords only Roblox runs: a remote, and an Actor's messages and
+/// parallel phase.
+const ROBLOX_KEYWORDS: &[&str] = &["remote", "message", "reply", "parallel", "as parallel"];
+
+/// The attributes of a remote.
+const ROBLOX_ATTRIBUTES: &[&str] = &[
+    "unreliable",
+    "ratelimit",
+    "timeout",
+    "validate",
+    "immediate",
+    "wire",
+];
+
+/// The std modules that call Roblox services.
+const ROBLOX_STD: &[&str] = &[
+    "alloy:std:net",
+    "alloy:std:roblox",
+    "@alloy/std/net",
+    "@alloy/std/roblox",
+];
+
+/// Whether a completion item offers syntax that only Roblox runs. A
+/// name the file declares is never one: a keyword item is kind 14 or a
+/// snippet, and a declared `message` is a variable.
+pub(crate) fn roblox_only(item: &Value) -> bool {
+    let label = item["label"].as_str().unwrap_or_default();
+    let detail = item["detail"].as_str().unwrap_or_default();
+    let word = matches!(item["kind"].as_u64(), Some(14 | 15));
+
+    (word
+        && (ROBLOX_KEYWORDS.contains(&label)
+            || ROBLOX_ATTRIBUTES.contains(&label.trim_start_matches('@'))))
+        || label.starts_with("@game")
+        || matches!(detail, "roblox" | "Roblox class")
+        || ROBLOX_STD.iter().any(|m| detail.contains(m))
+}
+
+/// Drops the items `roblox_only` names from a completion answer: a list
+/// of items, or a list under `items`.
+pub(crate) fn drop_roblox_items(result: &mut Value) {
+    let list = match result {
+        Value::Array(_) => result,
+
+        _ => &mut result["items"],
+    };
+
+    if let Some(items) = list.as_array_mut() {
+        items.retain(|i| !roblox_only(i));
+    }
+}
+
 #[cfg(test)]
 mod kind_tests {
     use super::{const_names, item_kind};

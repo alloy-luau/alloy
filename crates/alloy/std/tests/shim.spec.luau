@@ -7,6 +7,39 @@ local typeof, Vector3, Color3, UDim2, Enum, Instance, task, game, workspace =
 	shim.typeof, shim.Vector3, shim.Color3, shim.UDim2, shim.Enum, shim.Instance, shim.task, shim.game, shim.workspace
 
 describe("shim", function()
+	it("collect drops the deferred copy of a seeded Instance once", function()
+		-- Under deferred events a player is in GetPlayers before its
+		-- PlayerAdded runs. A source that fires inside Connect stands in
+		-- for that copy: it reaches the handler before the check ends.
+		local p = Instance.new("Part")
+		local q = Instance.new("Part")
+		local handler
+		local late = {
+			Connect = function(_, h)
+				handler = h
+				h(p)
+				h(q)
+				return { Connected = true, Disconnect = function() end }
+			end,
+		}
+		local drain = alloy.Signal.collect(late, { p })
+		-- lest has no task, so the check ended at the defer: a later
+		-- event of the same Instance is a real one and queues.
+		handler(p)
+		expect(drain()).toBe(p)
+		expect(drain()).toBe(q)
+		expect(drain()).toBe(p)
+		expect(drain()).toBeNil()
+		-- A seeded value that is no Instance gets no check.
+		local again = { Connect = function(_, h)
+			h(1)
+			return { Connected = true, Disconnect = function() end }
+		end }
+		local numbers = alloy.Signal.collect(again, { 1 })
+		expect(numbers()).toBe(1)
+		expect(numbers()).toBe(1)
+	end)
+
 	it("rolls a seeded Random the same way twice", function()
 		local Random = shim.Random
 		local a, b = Random.new(42), Random.new(42)

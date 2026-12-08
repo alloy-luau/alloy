@@ -4741,6 +4741,11 @@ fn the_target_of_the_project_decides_the_roblox_items() {
             Vec::new(),
             None,
         ));
+        {
+            let mut st = server.state.lock().unwrap();
+            st.root = Some(dir.clone());
+            st.mirror = dir.join("mirror");
+        }
         let uri = path_to_uri(&dir.join("src/main.aly"));
         server.open_doc(&uri, "\n".to_string(), 1, true);
         log.lock().unwrap().clear();

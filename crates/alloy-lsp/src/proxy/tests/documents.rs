@@ -1504,3 +1504,50 @@ fn a_type_import_that_closes_a_cycle_requires_nothing_in_the_shadow() {
     assert!(hud.contains("require('./providers/GunProvider')"), "{hud}");
     assert!(hud.contains(".GunProvider"), "{hud}");
 }
+
+/// The cut reads an `@alias` spec as the build does, so a cycle that an
+/// aliased `import type` closes requires nothing in the shadow either.
+#[test]
+fn a_type_import_through_an_alias_that_closes_a_cycle_requires_nothing() {
+    let dir = alias_root(
+        "type-cycle-alias",
+        &[
+            ("alloy.toml", "[build]\nin = \"src\"\nout = \"build\"\n"),
+            (
+                ".luaurc",
+                "{ \"aliases\": { \"providers\": \"src/providers\" } }\n",
+            ),
+            (
+                "src/gun/controls.aly",
+                "import type { GunProvider } from '@providers/GunProvider'\n\nexport function bind(p: GunProvider) -> number\n    return p.ammo\nend\n",
+            ),
+            (
+                "src/providers/GunProvider.aly",
+                "import * as controls from '../gun/controls'\n\nexport type GunProvider = { ammo: number }\n\nexport function start() -> number\n    return controls.bind({ ammo = 3 })\nend\n",
+            ),
+        ],
+    );
+    let server = Server::new(
+        Box::new(std::io::sink()),
+        Box::new(std::io::sink()),
+        Vec::new(),
+        None,
+    );
+
+    {
+        let mut st = server.state.lock().expect("state");
+        st.root = Some(dir.clone());
+        st.mirror = dir.join("mirror");
+    }
+
+    let uri = path_to_uri(&dir.join("src/gun/controls.aly"));
+    let text = std::fs::read_to_string(dir.join("src/gun/controls.aly")).expect("source");
+    server.open_doc(&uri, text, 1, true);
+    let controls = server.state.lock().expect("state").docs[&uri]
+        .shadow
+        .clone();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let first = controls.lines().next().unwrap_or_default();
+    assert!(first.contains("type GunProvider = any"), "{controls}");
+}

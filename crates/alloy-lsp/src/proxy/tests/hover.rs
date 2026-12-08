@@ -567,7 +567,7 @@ pub(crate) fn a_hover_on_a_std_type_lists_its_members() {
     let text = alloy::docs::type_markdown("HashMap").expect("HashMap");
 
     assert!(text.contains("A map with methods"), "the overview stays");
-    assert!(text.contains("Members: `new`, `from`, `get`"), "{text}");
+    assert!(text.contains("| Member | Kind |\n| --- | --- |\n| `new` | static |\n| `from` | static |\n| `get` | method |"), "{text}");
     assert!(!text.contains("|---|"), "no table is left");
 }
 /// A match lowers to one expression, so a `case` binding has no
@@ -3002,7 +3002,7 @@ fn a_std_import_name_hovers_as_the_std() {
         alias.contains("The std `HashMap`, imported as `Map`"),
         "{alias}"
     );
-    assert!(alias.contains("Members: "), "{alias}");
+    assert!(alias.contains("| Member | Kind |"), "{alias}");
 
     let runtime = at("SignalConnection?").expect("the type");
     assert!(runtime.contains("type SignalConnection = {"), "{runtime}");

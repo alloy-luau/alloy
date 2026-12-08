@@ -1800,6 +1800,16 @@ impl<'s> Desugar<'s> {
 
             None => self.expected_args_for(name),
         };
+        // `new Signal<<A, B>>()` calls `Signal.new<T...>`, which takes a
+        // type pack, as the call form does.
+        let t = if n == "__alloy.Signal"
+            || (n == "Signal" && !self.is_local("Signal"))
+            || self.is_signal_alias(&n)
+        {
+            pack_type_args(&t)
+        } else {
+            t
+        };
 
         match (args, init) {
             // The caller copies a parenthesized list in place.
@@ -3377,6 +3387,14 @@ mod tests {
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
         for want in ["Sig.new<<(number)>>()", "Sig.new<<(string)>>():Connect"] {
+            assert!(out.check.contains(want), "{want}\n{}", out.check);
+        }
+
+        // `new Signal<<A, B>>()` is the same call.
+        let src = "import { Signal as Sig } from \"@alloy/std/signal\"\nlocal s = new Signal<<Player, number>>()\nlocal t = new Sig<<number>>()\nprint(s, t)\n";
+        let out = crate::compile(src).unwrap();
+
+        for want in ["Signal.new<<(Player, number)>>()", "Sig.new<<(number)>>()"] {
             assert!(out.check.contains(want), "{want}\n{}", out.check);
         }
     }

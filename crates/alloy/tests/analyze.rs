@@ -2376,3 +2376,12 @@ fn collect_takes_initial_entries_of_the_first_value_type() {
     assert!(reported[0].contains("(6,"), "{reported:?}");
     assert!(reported[1].contains("(7,"), "{reported:?}");
 }
+
+/// `new Signal<<A, B>>()` names the payload types of a std signal.
+#[test]
+fn a_std_signal_takes_its_payload_types_at_new() {
+    analyze(
+        "import { Signal } from \"@alloy/std/signal\"\n\nconst a = new Signal<<number, string>>()\nconst b = new Signal<<number>>()\na:Fire(1, \"x\")\nb:Fire(2)\nprint(a, b)\n",
+        "std_signal_new_args",
+    );
+}

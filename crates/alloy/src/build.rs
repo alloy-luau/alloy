@@ -749,7 +749,7 @@ fn run_inner(
             .push((Config::file_of(&ingots.root), p.to_string()));
     }
 
-    let type_cuts = type_cycle_cuts(&input, &sources);
+    let type_cuts = type_cycle_cuts(&input, &sources, &module_aliases);
     // A dependency pushes onto the stack and pops before it returns, so
     // the depth holds for the whole loop.
     let depth = deps.stack.len();
@@ -2111,12 +2111,23 @@ fn place_index(sources: &[PathBuf]) -> HashMap<PathBuf, usize> {
 /// luau-lsp gives no types to the module it reaches second. Each cut
 /// leaves the graph before the next edge is read, so a cycle loses one
 /// edge. A cycle with a value import on every edge is `circular_import`.
-pub fn type_cycle_cuts(input: &Path, sources: &[PathBuf]) -> HashMap<PathBuf, Vec<String>> {
+/// An `@alias/x` spec reads through `aliases`, as `modules::resolve` does.
+pub fn type_cycle_cuts(
+    input: &Path,
+    sources: &[PathBuf],
+    aliases: &[(String, PathBuf)],
+) -> HashMap<PathBuf, Vec<String>> {
     let rels: Vec<PathBuf> = sources
         .iter()
         .map(|p| p.strip_prefix(input).unwrap_or(p).to_path_buf())
         .collect();
     let index = place_index(&rels);
+    let mut on_disk = HashMap::with_capacity(sources.len());
+
+    for (i, p) in sources.iter().enumerate() {
+        on_disk.entry(absolute(p)).or_insert(i);
+    }
+
     // Each edge with its specs, and whether each of its lines is an
     // `import type { }`. `starts` holds the edges out of each source,
     // so a walk reads each edge once and not the whole list per step.
@@ -2129,7 +2140,12 @@ pub fn type_cycle_cuts(input: &Path, sources: &[PathBuf]) -> HashMap<PathBuf, Ve
         };
 
         for s in alloy_syntax::scan::import_statements(&src) {
-            let Some(to) = resolve_import(&rels[i], &s.spec, &index) else {
+            let to = resolve_import(&rels[i], &s.spec, &index).or_else(|| {
+                let file = crate::modules::resolve(&s.spec, path, aliases)?;
+
+                on_disk.get(&absolute(&file)).copied()
+            });
+            let Some(to) = to else {
                 continue;
             };
             let words: Vec<&str> = s.text.split_whitespace().take(3).collect();

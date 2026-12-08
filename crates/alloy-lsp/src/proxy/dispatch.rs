@@ -1465,10 +1465,11 @@ impl Server {
 
                                 let lint_config = st.lint_config();
                                 let unmet = unmet_expectations(doc, &diagnostics);
+                                let keep = KeepContext::new(doc, doc_path.as_deref());
+                                let wording = Wording::new(doc, &st);
 
                                 for mut d in diagnostics {
-                                    if !keep_diagnostic(&d, doc, doc_path.as_deref(), &lint_config)
-                                    {
+                                    if !keep_diagnostic_in(&d, &keep, &lint_config) {
                                         crate::log::debug(&format!(
                                             "dropped child diagnostic in {source}: {}",
                                             d.get("message")
@@ -1479,7 +1480,7 @@ impl Server {
                                     }
 
                                     map_from_shadow(&mut d, Some(&source), &st);
-                                    friendly_message(&mut d, doc, &st);
+                                    friendly_message_in(&mut d, doc, &st, &wording);
 
                                     // The wording pass may leave the
                                     // report naming a member that is
@@ -1883,13 +1884,13 @@ impl Server {
                             let lint_config = st.lint_config();
                             let doc_path = uri_to_path(uri);
                             let unmet = unmet_expectations(doc, items);
+                            let keep_ctx = KeepContext::new(doc, doc_path.as_deref());
                             crate::log::debug(&format!(
                                 "child pulled {} diagnostics for {uri}",
                                 items.len()
                             ));
                             items.retain(|d| {
-                                let keep =
-                                    keep_diagnostic(d, doc, doc_path.as_deref(), &lint_config);
+                                let keep = keep_diagnostic_in(d, &keep_ctx, &lint_config);
 
                                 if !keep {
                                     crate::log::debug(&format!(
@@ -2039,8 +2040,8 @@ impl Server {
                     {
                         let lint_config = st.lint_config();
                         let doc_path = source.as_deref().and_then(uri_to_path);
-                        items
-                            .retain(|d| keep_diagnostic(d, doc, doc_path.as_deref(), &lint_config));
+                        let keep = KeepContext::new(doc, doc_path.as_deref());
+                        items.retain(|d| keep_diagnostic_in(d, &keep, &lint_config));
                     }
                 }
             }
@@ -2116,8 +2117,10 @@ impl Server {
                 && let Some(doc) = st.docs.get(uri)
                 && let Some(items) = result.get_mut("items").and_then(Value::as_array_mut)
             {
+                let wording = Wording::new(doc, &st);
+
                 for d in items.iter_mut() {
-                    friendly_message(d, doc, &st);
+                    friendly_message_in(d, doc, &st, &wording);
                 }
 
                 // The wording pass may leave a report naming a member

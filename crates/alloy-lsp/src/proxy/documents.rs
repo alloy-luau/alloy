@@ -328,7 +328,7 @@ impl Server {
 
             if let Some(project) = st.config_at(path.parent().unwrap_or(&path)) {
                 let root = normalize(project.0.parent().unwrap_or(Path::new(".")));
-                let tree = alloy::project::Tree::load(&root, &project.1);
+                let tree = st.tree_at(&root, &project.1);
 
                 if let Ok(rel) = path.strip_prefix(&root) {
                     options

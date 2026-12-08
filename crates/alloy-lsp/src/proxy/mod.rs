@@ -44,10 +44,12 @@ use completion::{
 };
 #[allow(unused_imports)]
 use diagnostics::{
-    alias_key_line, alloy_wording, answers_to_the_private_lint, collapse_diagnostics,
-    consumed_by_intrinsic, friendly_message, keep_diagnostic, quoted_span_on_line, snap_ranges,
-    unmet_expectations, unused_name,
+    KeepContext, Wording, alias_key_line, alloy_wording, answers_to_the_private_lint,
+    collapse_diagnostics, consumed_by_intrinsic, friendly_message_in, keep_diagnostic_in,
+    quoted_span_on_line, snap_ranges, unmet_expectations, unused_name,
 };
+#[cfg(test)]
+use diagnostics::{friendly_message, keep_diagnostic};
 #[allow(unused_imports)]
 use documents::{
     RUNTIME_ALIAS, UPDATE_IMPORTS, claim_mirror, config_dir_from, definitions_of,

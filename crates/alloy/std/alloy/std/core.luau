@@ -3337,9 +3337,9 @@ function alloy.append_to<X>(target: X): AppendTo<X>
 	} :: any)
 end
 
--- A table with the functions of the `table` library as methods. A
--- property the table has under the same name stays. A value that is no
--- plain table keeps its own type, since its own methods answer first.
+-- A plain table with the functions of the `table` library as methods.
+-- `TableStd` gives this type only to a plain table that has no
+-- property under the name of the call.
 type function __table_std(T: type)
 	if not T:is("table") or T:metatable() ~= nil then
 		return T
@@ -3483,15 +3483,46 @@ function alloy.table_call(receiver: any, name: string, ...: any): ...any
 	return lib[name](receiver, ...)
 end
 
+-- The row of `TableStd` for a receiver and the name of the call: `lib`
+-- for a plain table with no property of that name, `own` for the rest.
+type function __table_kind(T: type, N: type)
+	local plain = T:is("table") and T:metatable() == nil
+	if plain and N:is("singleton") and T:readproperty(N) == nil then
+		return types.singleton("lib")
+	end
+	return types.singleton("own")
+end
+
+-- The row of `StringStd`: `text` for a string, and for a union, which
+-- `__string_std` reads part by part. `own` for the rest.
+type function __string_kind(T: type)
+	local is_text = T:is("string") or (T:is("singleton") and type(T:value()) == "string")
+	return types.singleton(if is_text or T:is("union") then "text" else "own")
+end
+
+-- The receiver of a call by a name of the `table` library. A receiver
+-- that answers the call itself keeps its own type, and `index` reads
+-- that row with no type function between. A type function returns a
+-- copy, and a method of the copy takes the original as `self`:
+-- `world:remove(e, id)` on a `jecs.World` then compared the two worlds
+-- member by member, and failed with "Code is too complex".
+type TableStd<T, N> = index<{ own: T, lib: __table_std<T> }, __table_kind<T, N>>
+
+-- The same for a name of `text`: a value that is no string keeps its
+-- own type.
+type StringStd<T> = index<{ own: T, text: __string_std<T> }, __string_kind<T>>
+
 --- The receiver of a call by a name of `text` in the check artifact,
 --- typed with those methods when it is a string.
-function alloy.string_std<T>(s: T): __string_std<T>
+function alloy.string_std<T>(s: T): StringStd<T>
 	return s :: any
 end
 
---- The receiver of such a call in the check artifact, typed with the
---- library's functions as methods.
-function alloy.table_std<T>(t: T): __table_std<T>
+--- The receiver of a call by a name of the `table` library in the check
+--- artifact. `_name` is the name of the call, cast to its own type:
+--- `table_std(t, "insert" :: "insert")`. A plain table that has no such
+--- property gets the library's functions as methods.
+function alloy.table_std<T, N>(t: T, _name: N): TableStd<T, N>
 	return t :: any
 end
 

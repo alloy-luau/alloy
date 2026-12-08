@@ -2582,7 +2582,14 @@ impl<'s> Desugar<'s> {
                         return format!("{std}.table_call({prefix}, \"{mname}\"{sep}{inner})");
                     }
 
-                    wrapped = format!("{std}.{receiver}({prefix})");
+                    // `table_std` reads the name, as its own type: a
+                    // receiver with a property of that name keeps
+                    // its type.
+                    wrapped = if receiver == "table_std" {
+                        format!("{std}.table_std({prefix}, \"{mname}\" :: \"{mname}\")")
+                    } else {
+                        format!("{std}.{receiver}({prefix})")
+                    };
                     prefix = &wrapped;
                 }
 

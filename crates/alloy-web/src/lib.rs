@@ -1407,7 +1407,7 @@ mod tests {
             "{hover}"
         );
         assert!(super::doc_of("HashMap:get").starts_with("**HashMap:get**"));
-        assert!(super::doc_of("HashMap").contains("Members: `new`"));
+        assert!(super::doc_of("HashMap").contains("| `new` | static |"));
     }
 
     /// `bx?.` and `bx?.na`: the analyzer reads the member the lowering

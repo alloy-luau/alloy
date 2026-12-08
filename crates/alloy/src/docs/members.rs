@@ -2177,17 +2177,24 @@ pub fn member_hover(owner: &str, m: &Member) -> String {
     )
 }
 
-/// A std type's overview with a line that names its members, which is
-/// what a hover on the type name shows.
+/// A std type's overview with a table of its members, which is what a
+/// hover on the type name shows. The module hover shows its exports the
+/// same way.
 pub fn type_markdown(key: &str) -> Option<String> {
     let text = lookup(key)?;
-    let names = member_names(key);
+    let list = members(key);
 
-    if names.is_empty() {
+    if list.is_empty() {
         return Some(text.to_string());
     }
 
-    let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    let rows: String = list
+        .iter()
+        .map(|m| format!("| `{}` | {} |\n", m.name, m.kind.name()))
+        .collect();
 
-    Some(format!("{text}\n\nMembers: {}", list.join(", ")))
+    Some(format!(
+        "{text}\n\n| Member | Kind |\n| --- | --- |\n{}",
+        rows.trim_end()
+    ))
 }

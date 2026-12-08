@@ -521,7 +521,7 @@ pub fn rig_types() -> String {
     // A Windows checkout can give the std CRLF line ends, and the search
     // for the end of the type then found nothing: the server panicked at
     // start (alloy-luau/extensions#19).
-    let text = crate::RUNTIME.replace("\r\n", "\n");
+    let text = crate::runtime::SOURCE.replace("\r\n", "\n");
     let start = text
         .find("export type R15Character = ")
         .expect("R15Character in the std");

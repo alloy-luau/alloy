@@ -57,7 +57,7 @@ fn a_build_requires_the_output_of_the_other_project() {
     // The dependency built under its own `out`, runtime and all. The
     // project's counts leave those files out, so a note carries them.
     assert!(dir.join("shared/build/util.luau").is_file());
-    assert!(dir.join("shared/build/alloy.luau").is_file());
+    assert!(dir.join("shared/build/alloy/init.luau").is_file());
     assert!(!dir.join("main/build/util.luau").exists());
     assert_eq!(
         report.notes,

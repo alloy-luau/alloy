@@ -150,6 +150,37 @@ describe("Signal", function()
 		end).toThrow("no Connect or connect")
 	end)
 
+	it("collect drains the initial entries first, in order, then live events", function()
+		local c = Signal.new()
+		local drain = Signal.collect(c, { "a", "b" })
+		c:Fire("c", 3)
+		expect({ drain() }).toEqual({ "a" })
+		expect(select("#", drain())).toBe(1)
+		expect({ drain() }).toEqual({ "c", 3 })
+		expect(drain()).toBeNil()
+		-- A source that fires inside Connect queues after the entries.
+		local eager = {
+			Connect = function(_, handler)
+				handler("live")
+				return { Connected = true, Disconnect = function() end }
+			end,
+		}
+		local seen = {}
+		for v in Signal.collect(eager, { "first" }) do
+			table.insert(seen, v)
+		end
+		expect(seen).toEqual({ "first", "live" })
+	end)
+
+	it("collect with an empty array drains only live events", function()
+		local c = Signal.new()
+		local drain = Signal.collect(c, {})
+		expect(drain()).toBeNil()
+		c:Fire(5)
+		expect(drain()).toBe(5)
+		expect(drain()).toBeNil()
+	end)
+
 	it("collect drives the generic for loop the doc writes", function()
 		local c = Signal.new()
 		local drain = Signal.collect(c)

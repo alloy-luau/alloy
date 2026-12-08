@@ -10,7 +10,7 @@ use super::*;
 /// or an empty string for a type with none. `None` for a name the
 /// runtime declares no type for.
 fn runtime_type_params(name: &str) -> Option<String> {
-    crate::RUNTIME.lines().find_map(|line| {
+    crate::runtime::SOURCE.lines().find_map(|line| {
         let rest = line.strip_prefix("export type ")?.strip_prefix(name)?;
 
         if rest.starts_with('<') {
@@ -266,7 +266,8 @@ impl<'s> Desugar<'s> {
             let args = crate::modules::type_args(entry).to_string();
             let type_args = type_arguments(&args);
             out.push(format!(
-                "{word} {local}_{rest}{args} = {temp}.{full}{type_args}"
+                "{word} {local}_{rest}{args} = {}",
+                read_type(temp, full, &type_args)
             ));
 
             // A member with private members keeps a full view the
@@ -442,48 +443,6 @@ impl<'s> Desugar<'s> {
     /// Reports a std name the file writes with no import, once per
     /// name: the first use carries the report, and its fix writes the
     /// import that covers every use.
-    /// Reports `Array.range` and the other functions of `STD_ADDITIONS`
-    /// with `AlloyExperimentalStdAdditions` off. The check reads the
-    /// name of a std module in front of the dot, so it is exact. A
-    /// method call, `xs:zip(ys)`, names no module, and a struct of the
-    /// project can have a `zip` of its own, so the new methods are not
-    /// behind the flag.
-    pub(crate) fn check_std_addition(&mut self, e: &Expr) {
-        let Expr::Index {
-            object,
-            key: IndexKey::Field(field),
-            ..
-        } = e
-        else {
-            return;
-        };
-        let Expr::Name(module) = object.as_ref() else {
-            return;
-        };
-        let (module, name) = (self.text_of(*module), self.text_of(*field));
-
-        // A module that is not final as a whole has a flag of its own.
-        let flag = match module {
-            "Net" => &crate::fflags::NET_LIBRARY,
-
-            "Width" => &crate::fflags::WIDTH_TYPES,
-
-            _ if STD_ADDITIONS.contains(&(module, name)) => &crate::fflags::STD_ADDITIONS,
-
-            _ => return,
-        };
-
-        if !self.is_local(module) && !self.options.fflags.on(flag) {
-            self.diagnose(
-                *field,
-                &format!(
-                    "`{module}.{name}` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    flag.name
-                ),
-            );
-        }
-    }
-
     pub(crate) fn check_std_name(&mut self, at: TokSpan, name: &str) {
         if crate::std_names::is_std_name(name)
             && !self.options.std_globals.ambient(name)
@@ -613,20 +572,8 @@ impl<'s> Desugar<'s> {
     /// document as a table, on one line. A list in braces takes the
     /// value of each key it names, so the other keys stay out of the
     /// emit. A line that reports binds `nil`, so its names still exist.
-    fn inline_import(&mut self, i: &Import, word: TokSpan, bare: &str) {
+    fn inline_import(&mut self, i: &Import, bare: &str) {
         let anchor = self.byte_start(i.span);
-        let on = self.options.fflags.on(&crate::fflags::INLINE_DATA_SYNTAX);
-
-        if !on {
-            self.diagnose(
-                word,
-                &format!(
-                    "`import inline` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::INLINE_DATA_SYNTAX.name
-                ),
-            );
-        }
-
         let doc = if crate::data::Format::of(bare).is_none() {
             Err("`import inline` reads a `.json` or `.toml` file".to_string())
         } else {
@@ -644,9 +591,7 @@ impl<'s> Desugar<'s> {
             Ok(doc) => Some(doc),
 
             Err(message) => {
-                if on {
-                    self.diagnose(i.path, &message);
-                }
+                self.diagnose(i.path, &message);
 
                 None
             }
@@ -712,8 +657,8 @@ impl<'s> Desugar<'s> {
         let target = self.require_literal(&spec);
         let bare = spec.trim_matches(['"', '\'']);
 
-        if let Some(word) = i.inline {
-            self.inline_import(i, word, bare);
+        if i.inline.is_some() {
+            self.inline_import(i, bare);
 
             return;
         }
@@ -821,13 +766,11 @@ impl<'s> Desugar<'s> {
                 // too. A list with one value in it keeps the require and
                 // drops nothing.
                 let copies = self.list_is_type_only(&path, specs) && self.all_inline(&path, specs);
+                let erased = self.list_is_type_only(&path, specs)
+                    && !copies
+                    && self.erase_type_import(i.span);
 
-                if self.list_is_type_only(&path, specs) && !copies {
-                    self.ship_blanks
-                        .push((self.byte_start(i.span), self.byte_end(i.span)));
-                }
-
-                let temp = match copies {
+                let temp = match copies || erased {
                     true => String::new(),
 
                     false => self.hoist_import(&target, anchor),
@@ -837,25 +780,19 @@ impl<'s> Desugar<'s> {
             }
 
             ImportKind::TypeOnly(specs) => {
-                // The whole statement exists for the type checker, so it
-                // is blanked to ship: every output chunk anchored inside
-                // it goes. A require there runs the module, and two
-                // modules that name each other's types would loop.
-                // A line whose aliases all copy their bodies requires
-                // nothing, so the ship artifact keeps it.
+                // The whole statement exists for the type checker, so its
+                // require leaves the ship artifact; see
+                // `erase_type_import`. A line whose aliases all copy their
+                // bodies requires nothing, so the ship artifact keeps it.
                 let copies = self.all_inline(&path, specs);
-
-                if !copies {
-                    self.ship_blanks
-                        .push((self.byte_start(i.span), self.byte_end(i.span)));
-                }
+                let erased = !copies && self.erase_type_import(i.span);
                 // luau-lsp types no cycle of requires: the module it
                 // reaches second has no types. An import that closes one
                 // requires nothing here, and its names read as `any`.
                 // ponytail: `any` loses the shape; a checker-only copy of
                 // the target's types would keep it.
                 let cut = self.options.type_cuts.iter().any(|c| c == bare);
-                let temp = match cut || copies {
+                let temp = match cut || copies || erased {
                     true => String::new(),
 
                     false => self.hoist_import(&target, anchor),
@@ -884,7 +821,10 @@ impl<'s> Desugar<'s> {
                     } else if aliases.is_empty() || self.module_exports_type(&path, &name) {
                         let word = self.type_word(&local);
 
-                        parts.push(format!("{word} {local}{args} = {temp}.{name}{type_args}"));
+                        parts.push(format!(
+                            "{word} {local}{args} = {}",
+                            read_type(&temp, &name, &type_args)
+                        ));
                     }
 
                     parts.extend(aliases);
@@ -915,6 +855,24 @@ impl<'s> Desugar<'s> {
     forms that take a list share the body, so a name, a type, and a
     namespace alias lower the same way in each.
     */
+    /// Takes a type-only import out of the ship artifact. Its require
+    /// would run the module, and two modules that name each other's
+    /// types would make a require cycle. The check render keeps the
+    /// require for the checker and blanks the line to ship. The ship
+    /// render writes the aliases as `any` on the same line, so the build
+    /// file names no unknown type. True when the aliases take `any`.
+    fn erase_type_import(&mut self, span: TokSpan) -> bool {
+        let range = (self.byte_start(span), self.byte_end(span));
+
+        match self.options.check {
+            true => self.ship_blanks.push(range),
+
+            false => self.ship_erased.push(range),
+        }
+
+        !self.options.check
+    }
+
     /// The word an imported type's alias takes: `export type` when the
     /// file re-exports the name under its own name, and `type`
     /// otherwise. Luau has no re-export for an alias, and a second
@@ -959,12 +917,18 @@ impl<'s> Desugar<'s> {
             {
                 types.push(format!("{word} {local} = {body}"));
             } else if sp.is_type || self.module_exports_type_only(path, &name) {
-                types.push(format!("{word} {local}{args} = {temp}.{name}{type_args}"));
+                types.push(format!(
+                    "{word} {local}{args} = {}",
+                    read_type(temp, &name, &type_args)
+                ));
             } else {
                 // A struct or an enum is a value and a type; the type
                 // comes along when the module exports one.
                 if self.module_exports_type(path, &name) {
-                    types.push(format!("{word} {local}{args} = {temp}.{name}{type_args}"));
+                    types.push(format!(
+                        "{word} {local}{args} = {}",
+                        read_type(temp, &name, &type_args)
+                    ));
                 }
 
                 // The declaring file's check artifact exports the full
@@ -1707,6 +1671,17 @@ fn chunk_returns(stmt: &Stmt) -> bool {
 /// The argument list a parameter list names: `<T = nil, U: Bound>`
 /// declares, `<T, U>` refers. A default or a bound belongs on the
 /// declaring side alone.
+/// The type an import alias reads off the module table, `temp.name<T>`.
+/// With no table, the build erased the require, and the name reads as
+/// `any`: the built file still type-checks, and no module runs.
+fn read_type(temp: &str, name: &str, type_args: &str) -> String {
+    match temp.is_empty() {
+        true => "any".to_string(),
+
+        false => format!("{temp}.{name}{type_args}"),
+    }
+}
+
 pub(crate) fn type_arguments(params: &str) -> String {
     let Some(inner) = params.strip_prefix('<').and_then(|p| p.strip_suffix('>')) else {
         return params.to_string();
@@ -2025,5 +2000,35 @@ print(ex)
         assert_eq!(super::type_arguments("<K, V = { a: number }>"), "<K, V>");
         assert_eq!(super::type_arguments("<T...>"), "<T...>");
         assert_eq!(super::type_arguments(""), "");
+    }
+
+    /// The build erases a type-only import, since its require could
+    /// close a require cycle. The names it bound were then unknown
+    /// types in the build file. The build now writes each one as `any`
+    /// on the line of the import. The check artifact keeps the require.
+    #[test]
+    fn the_build_writes_an_erased_type_import_as_any() {
+        let src = "import { type Entity } from './lib'\nimport type { Box as B } from './lib'\nimport { type Entity as E2, make } from './lib'\n\nexport type { Entity }\n\nlocal function f(e: Entity, b: B<number>, c: E2): number\n    return make()\nend\n\nprint(f)\n";
+        let out = crate::compile(src).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+        let lines: Vec<&str> = out.ship.lines().collect();
+        assert_eq!(lines.len(), src.lines().count(), "{}", out.ship);
+        assert_eq!(lines[0], "export type Entity = any", "{}", out.ship);
+        assert_eq!(lines[1], "type B = any", "{}", out.ship);
+        // A list with a value in it keeps its require.
+        assert!(lines[2].contains("require('./lib')"), "{}", out.ship);
+        assert_eq!(out.ship.matches("require(").count(), 1, "{}", out.ship);
+
+        // The check artifact reads the real types off the module.
+        assert!(
+            out.check.contains("export type Entity = _m1.Entity"),
+            "{}",
+            out.check
+        );
+        assert!(!out.check.contains("= any"), "{}", out.check);
+        // No require runs for the two type-only lines.
+        let runs: Vec<bool> = out.imports.iter().map(|i| i.runs).collect();
+        assert_eq!(runs, [false, false, true]);
     }
 }

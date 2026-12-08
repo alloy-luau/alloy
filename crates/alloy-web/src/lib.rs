@@ -45,10 +45,18 @@ thread_local! {
     };
 }
 
-/// The runtime the check artifact requires as `@alloy`.
+/// The runtime as one chunk, for the VM that runs the ship artifact.
 #[wasm_bindgen]
 pub fn runtime() -> String {
-    alloy::RUNTIME.to_string()
+    alloy::runtime::chunk().to_string()
+}
+
+/// The modules of the runtime for the analyzer, as a JSON list of
+/// `[name, text]`. The check artifact requires `@alloy`, the module
+/// `alloy`, and each text requires another module by its name.
+#[wasm_bindgen]
+pub fn runtime_modules() -> String {
+    serde_json::to_string(&alloy::runtime::modules()).unwrap_or_default()
 }
 
 /// Compiles the source and keeps it. The JSON holds the ship and check
@@ -1399,7 +1407,7 @@ mod tests {
             "{hover}"
         );
         assert!(super::doc_of("HashMap:get").starts_with("**HashMap:get**"));
-        assert!(super::doc_of("HashMap").contains("Members: `new`"));
+        assert!(super::doc_of("HashMap").contains("| `new` | static |"));
     }
 
     /// `bx?.` and `bx?.na`: the analyzer reads the member the lowering

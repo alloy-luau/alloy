@@ -1,10 +1,14 @@
 //! `:=`, the append operator, and the `table` library as methods: what
-//! each artifact holds under its flags, and what the source reports
-//! with a flag off.
+//! each artifact holds, and what the source reports. The table methods
+//! sit behind their flag.
 
 use alloy::EmitOptions;
 
-fn compiled(src: &str, fflags: &str) -> alloy::Output {
+fn compiled(src: &str) -> alloy::Output {
+    alloy::compile(src).unwrap()
+}
+
+fn compiled_with(src: &str, fflags: &str) -> alloy::Output {
     let options = EmitOptions {
         fflags: toml::from_str(fflags).unwrap(),
         ..EmitOptions::default()
@@ -13,19 +17,17 @@ fn compiled(src: &str, fflags: &str) -> alloy::Output {
     alloy::compile_with(src, &options).unwrap()
 }
 
+const TABLE: &str = "AlloyExperimentalTableStdInheritance = true\n";
+
 fn messages(out: &alloy::Output) -> Vec<&str> {
     out.diagnostics.iter().map(|d| d.message.as_str()).collect()
 }
-
-const SYNTAX: &str = "AlloyExperimentalWalrusSyntax = true\n";
-const BOTH: &str = "AlloyExperimentalWalrusSyntax = true\nAlloyExperimentalWalrusAnalysis = true\n";
-const TABLE: &str = "AlloyExperimentalTableStdInheritance = true\n";
 
 const APPEND: &str = "local t = { items = { 1 } }\nt.items := 2\nt.items:=3\nprint(t)\n";
 
 #[test]
 fn an_append_calls_the_runtime_and_keeps_its_line() {
-    let out = compiled(APPEND, SYNTAX);
+    let out = compiled(APPEND);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(
         out.ship.contains("__alloy.append(t.items, 2)"),
@@ -45,11 +47,11 @@ fn an_append_calls_the_runtime_and_keeps_its_line() {
     );
 }
 
-/// The analysis flag changes the check artifact alone: the typed call
-/// takes the target and the value apart.
+/// The check artifact alone holds the typed call, which takes the
+/// target and the value apart.
 #[test]
-fn the_analysis_flag_types_the_check_artifact() {
-    let typed = compiled(APPEND, BOTH);
+fn the_check_artifact_types_an_append() {
+    let typed = compiled(APPEND);
     assert!(
         typed
             .check
@@ -62,18 +64,6 @@ fn the_analysis_flag_types_the_check_artifact() {
         "{}",
         typed.ship
     );
-
-    let untyped = compiled(APPEND, SYNTAX);
-    assert!(
-        untyped.check.contains("__alloy.append(t.items, 2)"),
-        "{}",
-        untyped.check
-    );
-    assert!(
-        !untyped.check.contains("append_checked") && !untyped.check.contains("append_to"),
-        "{}",
-        untyped.check
-    );
 }
 
 /// The typed call reads each type from the target, so a type function
@@ -84,7 +74,7 @@ fn the_analysis_flag_types_the_check_artifact() {
 #[test]
 fn a_scope_with_a_type_parameter_keeps_the_quiet_form() {
     let src = "struct Box<T>\n    items: { T }\nend\nimpl Box<T>\n    function put(self, v: T)\n        self.items := v\n    end\nend\ntrait Sink\n    function take(self, xs: { Self })\n        xs := self\n    end\nend\nlocal function add<T>(xs: { T }, v: T)\n    local inner = function()\n        xs := v\n    end\n    inner()\nend\nmacro push(xs, v)\n    xs := v\nend\nlocal function plain(ys: { number })\n    ys := 1\n    $push(ys, 2)\nend\nprint(add, plain)\n";
-    let out = compiled(src, BOTH);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
 
     for want in [
@@ -101,27 +91,8 @@ fn a_scope_with_a_type_parameter_keeps_the_quiet_form() {
 }
 
 #[test]
-fn an_append_with_the_flag_off_names_the_flag() {
-    // The analysis flag alone turns nothing on.
-    for fflags in ["", "AlloyExperimentalWalrusAnalysis = true\n"] {
-        let out = compiled(APPEND, fflags);
-        let messages = messages(&out);
-
-        assert_eq!(messages.len(), 2, "{messages:?}");
-        assert!(
-            messages[0].contains("AlloyExperimentalWalrusSyntax = true"),
-            "{messages:?}"
-        );
-        assert!(!out.ship.contains("append"), "{}", out.ship);
-    }
-}
-
-#[test]
 fn an_append_takes_one_target_and_one_value() {
-    let out = compiled(
-        "local a, b = {}, {}\na, b := 1\na := 1, 2\nprint(a, b)\n",
-        SYNTAX,
-    );
+    let out = compiled("local a, b = {}, {}\na, b := 1\na := 1, 2\nprint(a, b)\n");
     assert_eq!(
         messages(&out),
         [
@@ -135,10 +106,10 @@ fn an_append_takes_one_target_and_one_value() {
 /// takes it. A plain assignment to the same name still reports.
 #[test]
 fn a_const_takes_an_append() {
-    let out = compiled("const xs = { 1 }\nxs := 2\nprint(xs)\n", SYNTAX);
+    let out = compiled("const xs = { 1 }\nxs := 2\nprint(xs)\n");
     assert_eq!(messages(&out), [] as [&str; 0]);
 
-    let out = compiled("const xs = { 1 }\nxs = { 2 }\nprint(xs)\n", SYNTAX);
+    let out = compiled("const xs = { 1 }\nxs = { 2 }\nprint(xs)\n");
     assert_eq!(messages(&out).len(), 1);
 }
 
@@ -146,7 +117,7 @@ fn a_const_takes_an_append() {
 #[test]
 fn the_colon_of_other_syntax_stays() {
     let src = "local s: string = \"a\"\nlocal n = #s > 0 ? s:upper() : s\nlocal xs: { string } = {}\nxs := n\nprint(xs)\n";
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(out.ship.contains("__alloy.append(xs, n)"), "{}", out.ship);
     assert!(out.ship.contains("s:upper()"), "{}", out.ship);
@@ -164,7 +135,7 @@ const METHODS: &str = "local xs = { 2, 1 }\nxs:insert(3)\nxs:sort()\nlocal last 
 
 #[test]
 fn a_table_method_goes_through_the_dispatcher() {
-    let out = compiled(METHODS, TABLE);
+    let out = compiled_with(METHODS, TABLE);
     assert_eq!(messages(&out), [] as [&str; 0]);
 
     for call in [
@@ -193,7 +164,7 @@ fn a_table_method_goes_through_the_dispatcher() {
 
 #[test]
 fn a_table_method_with_the_flag_off_stays_as_written() {
-    let out = compiled(METHODS, "");
+    let out = compiled(METHODS);
     assert!(out.ship.contains("xs:insert(3)"), "{}", out.ship);
     assert!(!out.ship.contains("table_call"), "{}", out.ship);
     assert!(!out.check.contains("table_std"), "{}", out.check);

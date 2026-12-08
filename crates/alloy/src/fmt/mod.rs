@@ -1771,6 +1771,28 @@ mod tests {
         assert_eq!(fmt(&hug), hug);
     }
 
+    /// A table type in type arguments breaks when the line runs past
+    /// the width. The second run read the `<` of the broken line as a
+    /// comparison and wrote `Map < Instance, {`.
+    #[test]
+    fn type_arguments_hold_a_broken_table() {
+        let src = "local function landings(): HashMap<Instance, { position: Vector3, normal: Vector3, size: number, time: number }>\nend\n";
+        let want = "local function landings(): HashMap<Instance, {\n  position: Vector3,\n  normal: Vector3,\n  size: number,\n  time: number,\n}>\nend\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
+    /// An array that runs past the width breaks one element per line.
+    /// The comma of `for _, x` in a comprehension separates no elements,
+    /// so the head of the comprehension stays on one line.
+    #[test]
+    fn a_comprehension_keeps_its_names_together() {
+        let src = "local function drop(part: number)\n  puddles = [ puddle for _, puddle in puddles if puddle.part ~= part and puddle.part ~= part + 1000000000 ]\nend\n";
+        let want = "local function drop(part: number)\n  puddles = [\n    puddle for _, puddle in puddles if puddle.part ~= part and puddle.part ~= part + 1000000000\n  ]\nend\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
     /// The width check stopped at the closer of the group, so `: Part`
     /// after a parameter list ran past the column. It now counts the
     /// line up to the next place the line can break.

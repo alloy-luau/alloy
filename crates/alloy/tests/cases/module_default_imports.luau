@@ -4,7 +4,7 @@
 local Theme = require("./theme").default
 local _m1 = require("./theme") local Palette = _m1.default local swatch = _m1.swatch
 local All = require("./theme")
-                                                     
+type Shade = any
 
 local dark: Shade = All.default
 

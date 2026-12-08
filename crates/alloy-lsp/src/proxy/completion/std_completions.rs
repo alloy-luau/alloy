@@ -180,7 +180,13 @@ impl State {
                 .iter()
                 .filter(|name| !labels.contains(name))
                 .map(|name| {
-                    let kind = if matches!(*name, "Ok" | "Err") { 3 } else { 7 };
+                    let kind = match *name {
+                        "Ok" | "Err" => 3,
+
+                        "None" => 21,
+
+                        _ => 7,
+                    };
 
                     // A std type reads with the names it carries, the way
                     // its hover does.

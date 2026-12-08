@@ -110,8 +110,7 @@ pub struct EmitOptions {
     /// are skipped. A file with an `--@alloy-expect-error` still lints,
     /// since a lint meets that directive.
     pub ship_only: bool,
-    /// `[fflags]`: the features that are not the default yet. See
-    /// `crate::fflags`.
+    /// `[fflags]`: the flags that change the emit. See `crate::fflags`.
     pub fflags: crate::fflags::FFlags,
     /// Extensions declared anywhere in the project, so a call by one of
     /// their names routes through the dispatcher in every file, not only
@@ -565,8 +564,8 @@ pub struct Rendered {
     pub lints: Vec<Lint>,
     /// Output byte ranges to blank in the ship artifact.
     pub ship_blanks: Vec<(u32, u32)>,
-    /// The source byte ranges of those blanks: a type-only import, a
-    /// test.
+    /// The source byte ranges the ship artifact runs nothing of: a
+    /// blank, or a type-only import written as `any` aliases.
     pub ship_dropped: Vec<(u32, u32)>,
     /// Whether the file required the std.
     pub uses_std: bool,
@@ -579,6 +578,8 @@ pub struct Rendered {
     pub contract_gaps: Vec<ContractGap>,
     /// See [`crate::Output::pipe_ops`].
     pub pipe_ops: Vec<(u32, String)>,
+    /// See [`crate::Output::emit_layout`].
+    pub emit_layout: Vec<u32>,
     /// The byte each member name starts at that an attribute contract
     /// asks for. The contract fixes the name, so the naming lint leaves
     /// that member alone, and reads another member of the same name.
@@ -618,6 +619,7 @@ pub const AMBIENT: &[&str] = &[
     "Set",
     "BitSet",
     "Symbol",
+    "None",
     "Attributes",
     "Signal",
     "Queue",
@@ -648,6 +650,7 @@ pub const AMBIENT_TYPES: &[&str] = &[
     "Heap",
     "Scope",
     "Iter",
+    "None",
     "R15Character",
     "R6Character",
     "NetClient",
@@ -672,18 +675,6 @@ pub(crate) const DEFERS: &str = "__defers";
 pub const TABLE_METHODS: &[&str] = &[
     "insert", "remove", "find", "sort", "concat", "clear", "clone", "freeze", "isfrozen", "unpack",
     "move", "maxn",
-];
-
-/// The functions of the std that sit behind
-/// `AlloyExperimentalStdAdditions`: the module and the name.
-pub const STD_ADDITIONS: &[(&str, &str)] = &[
-    ("Array", "range"),
-    ("Result", "all"),
-    ("Future", "timeout"),
-    ("Future", "retry"),
-    ("Future", "from_signal"),
-    ("Future", "debounce"),
-    ("Future", "throttle"),
 ];
 
 /// The methods a string has under `AlloyExperimentalStringMethods`, on
@@ -831,14 +822,15 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         pipe_topics: Vec::new(),
         pipe_next: 0,
         comp_next: 0,
-        chained: options.fflags.on(&crate::fflags::CHAINED_COMPARISON_SYNTAX),
         pipe_ops: Vec::new(),
+        emit_layout: Vec::new(),
         contract_names: HashSet::new(),
         field_body: HashMap::new(),
         method_body: HashMap::new(),
         type_members: HashMap::new(),
         renames: Vec::new(),
         ship_blanks: Vec::new(),
+        ship_erased: Vec::new(),
         top_imports: Vec::new(),
         head_requires: Vec::new(),
         structs: HashSet::new(),
@@ -911,6 +903,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
 
             spans
         },
+        angle_spans: chunk.angle_calls.iter().map(|(span, _)| *span).collect(),
     };
 
     for (name, decl) in &options.import_attributes {
@@ -1134,12 +1127,13 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         diagnostics: d.diagnostics,
         lints: d.lints,
         ship_blanks: out_blanks,
-        ship_dropped: blanks,
+        ship_dropped: blanks.into_iter().chain(d.ship_erased).collect(),
         uses_std: d.uses_std,
         ext_used: d.ext_hit,
         tests: d.test_names,
         contract_gaps: d.contract_gaps,
         pipe_ops: d.pipe_ops,
+        emit_layout: d.emit_layout,
         contract_names: d.contract_names,
     }
 }
@@ -1759,10 +1753,10 @@ struct Desugar<'s> {
     pipe_next: u32,
     /// The number of the last comprehension, for the name of its list.
     comp_next: u32,
-    /// `AlloyExperimentalChainedComparisonSyntax` is on.
-    chained: bool,
     /// See [`crate::Output::pipe_ops`].
     pipe_ops: Vec<(u32, String)>,
+    /// See [`crate::Output::emit_layout`].
+    emit_layout: Vec<u32>,
     /// See [`Rendered::contract_names`].
     contract_names: HashSet<u32>,
     /// Where a member of a type goes, by the type's name: the span of
@@ -1783,6 +1777,9 @@ struct Desugar<'s> {
     renames: Vec<HashMap<String, String>>,
     /// Source ranges whose output the ship artifact blanks: type-only imports.
     ship_blanks: Vec<(u32, u32)>,
+    /// Source ranges of type-only imports that the ship render writes
+    /// as `any` aliases. No require runs there either.
+    ship_erased: Vec<(u32, u32)>,
     /// The source range of each top-level import and the names it binds.
     /// One that only tests read leaves the ship artifact with them.
     top_imports: Vec<(u32, u32, Vec<String>)>,
@@ -1998,6 +1995,9 @@ struct Desugar<'s> {
     /// enum variants. The hoist scan reads tokens, and a name in there
     /// is no use of the declaration below it.
     non_value_spans: Vec<TokSpan>,
+    /// The `<...>` of each `id<number>(5)`. Such a form is no chained
+    /// comparison: the `single_angle_call` lint names the call instead.
+    angle_spans: Vec<TokSpan>,
 }
 
 /// One instance method an `impl` block writes, in spans, so the type
@@ -3036,6 +3036,11 @@ fn expr_needs_desugar(e: &Expr) -> bool {
 
         Expr::Function { body, .. } if function_needs_rewrite(body) => return true,
 
+        // `a :: B :: C` takes parentheses; see `expr_node`.
+        Expr::TypeAssert { expr, .. } if matches!(expr.as_ref(), Expr::TypeAssert { .. }) => {
+            return true;
+        }
+
         Expr::Table { fields, .. } if fields.iter().any(|f| matches!(f, TableField::Spread(_))) => {
             return true;
         }
@@ -3471,12 +3476,9 @@ impl<'s> Desugar<'s> {
 
                 // A supertype: `struct<T>` is the struct whose values
                 // are `T`, `struct` alone is any struct, and `enum` is
-                // any enum. Off the flag the word stays as written, and
-                // Luau reports a type it does not know.
+                // any enum. A definitions file keeps the word as written.
                 if matches!(name.as_str(), "struct" | "enum") {
-                    if !self.options.fflags.on(&crate::fflags::SUPERTYPES)
-                        || self.options.definitions
-                    {
+                    if self.options.definitions {
                         self.r.copy(ns, ne);
 
                         return self.copy(ne, end);
@@ -4479,17 +4481,13 @@ f(1)
     /// form and sits on it. Luau's own attributes pass.
     #[test]
     fn a_type_function_body_takes_luau_alone() {
-        let options = EmitOptions {
-            fflags: toml::from_str("OnByDefault = true").unwrap(),
-            ..EmitOptions::default()
-        };
         let reports = |line: &str| -> Vec<(u32, String)> {
             let src = format!(
                 "export type function f(t)\n    local found, xs = false, {{}}\n    {line}\n    return t\nend\n"
             );
             let at = src.find(line).unwrap() as u32;
 
-            crate::compile_with(&src, &options)
+            crate::compile(&src)
                 .unwrap()
                 .diagnostics
                 .into_iter()

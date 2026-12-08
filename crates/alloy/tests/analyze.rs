@@ -409,11 +409,7 @@ fn reports_beside(
     }
 
     // The runtime sits beside the artifact, which requires it by alias.
-    std::fs::write(
-        dir.join("alloy.luau"),
-        std::fs::read_to_string(root.join("alloy/std/alloy.luau")).unwrap(),
-    )
-    .unwrap();
+    alloy::runtime::write(&dir).unwrap();
     // Without this the analyzer runs nonstrict, and the require gives
     // `any`: every std type in the artifact would go unchecked.
     std::fs::write(dir.join(".luaurc"), "{ \"languageMode\": \"strict\" }\n").unwrap();
@@ -978,11 +974,7 @@ fn an_exporting_module_returns_one_value_to_require() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".luaurc"), "{ \"languageMode\": \"strict\" }\n").unwrap();
-    std::fs::write(
-        dir.join("alloy.luau"),
-        std::fs::read_to_string(root.join("alloy/std/alloy.luau")).unwrap(),
-    )
-    .unwrap();
+    alloy::runtime::write(&dir).unwrap();
 
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases");
     let mut files = Vec::new();
@@ -1047,11 +1039,7 @@ fn a_returning_module_types_through_its_value() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".luaurc"), "{ \"languageMode\": \"strict\" }\n").unwrap();
-    std::fs::write(
-        dir.join("alloy.luau"),
-        std::fs::read_to_string(root.join("alloy/std/alloy.luau")).unwrap(),
-    )
-    .unwrap();
+    alloy::runtime::write(&dir).unwrap();
 
     let module = "local Palette = { dark = \"#111111\" }\n\nfunction Palette.tint(hex: string): string\n    return hex\nend\n\nreturn Palette\n";
     std::fs::write(dir.join("palette.aly"), module).unwrap();
@@ -1289,6 +1277,12 @@ fn a_private_member_read_from_outside_is_an_error_and_a_lint() {
     .unwrap();
     // The doc's own example, plus a read and a call from outside.
     let src = "struct Counter as\n    read name: string,\n    private count: number = 0,\nend\n\nimpl Counter as\n    function bump(self): number\n        self.count += 1\n        return self.count\n    end\n\n    private function reset(self)\n        self.count = 0\n    end\nend\n\nfunction useIt()\n    local c = new Counter { name = \"hits\" }\n    c:reset()\n    print(c.count)\nend\n";
+    // A private method whose `self` names the struct reads the full view
+    // too. The written `self: Probe` named the public view, so flux
+    // reported `count` as private inside its own impl.
+    let src = format!(
+        "{src}\nstruct Probe as\n    private count: number = 0,\nend\n\nimpl Probe as\n    private function bump(self: Probe): ()\n        self.count += 1\n    end\n\n    function go(self: Probe): ()\n        self:bump()\n    end\nend\n"
+    );
     std::fs::write(dir.join("src/c.aly"), src).unwrap();
 
     let config = alloy::config::Config::load(&dir.join("alloy.toml")).unwrap();
@@ -1302,7 +1296,7 @@ fn a_private_member_read_from_outside_is_an_error_and_a_lint() {
 
     assert!(
         check.contains(
-            "type Counter = typeof(setmetatable(({} :: any) :: {\nread name: string,\n\n }, Counter))"
+            "type Counter = typeof(setmetatable(({} :: any) :: {\n    read name: string,\n\n }, Counter))"
         ),
         "{check}"
     );
@@ -1988,9 +1982,6 @@ fn a_luau_project_reads_the_ship_types_of_a_package() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const WALRUS_FLAGS: &str =
-    "AlloyExperimentalWalrusSyntax = true\nAlloyExperimentalWalrusAnalysis = true\n";
-
 /// `:=` on each kind of target, with a value that fits.
 const APPENDS: &str = r#"struct Bag as
     items: number[]
@@ -2026,7 +2017,7 @@ print(plain, arr, seen, queue, bag, add_to)
 
 #[test]
 fn an_append_checks_on_every_kind_of_target() {
-    let Some(bad) = reports_under(APPENDS, "appends", WALRUS_FLAGS) else {
+    let Some(bad) = reports(APPENDS, "appends") else {
         return;
     };
 
@@ -2040,7 +2031,7 @@ fn an_append_checks_on_every_kind_of_target() {
 #[test]
 fn an_append_of_the_wrong_value_reports() {
     let src = "local xs = { 1, 2 }\nxs := \"three\"\nlocal seen: Set<string> = Set.new()\nseen := 4\nlocal n = 5\nn := 1\nprint(xs, seen, n)\n";
-    let Some(bad) = reports_under(src, "appends-bad", WALRUS_FLAGS) else {
+    let Some(bad) = reports(src, "appends-bad") else {
         return;
     };
 
@@ -2060,10 +2051,6 @@ fn an_append_of_the_wrong_value_reports() {
         "{}",
         bad[2]
     );
-
-    // With the syntax flag alone the checker reads no type of the append.
-    let syntax = reports_under(src, "appends-any", "AlloyExperimentalWalrusSyntax = true\n");
-    assert_eq!(syntax, Some(Vec::new()));
 }
 
 /// The check reads the type of the items from the target itself. A
@@ -2103,7 +2090,7 @@ end
 
 print(list, arr, queue, seen, add)
 "#;
-    let Some(bad) = reports_under(src, "appends-by-reference", WALRUS_FLAGS) else {
+    let Some(bad) = reports(src, "appends-by-reference") else {
         return;
     };
 
@@ -2143,7 +2130,7 @@ print(systems, arr)
     let Some(bad) = reports_beside(
         src,
         "appends-jecs",
-        WALRUS_FLAGS,
+        "",
         &[("jecs_world_types.luau", fixture)],
     ) else {
         return;
@@ -2165,7 +2152,6 @@ print(systems, arr)
 /// private field, and one in a namespace still pass.
 #[test]
 fn a_struct_supertype_refuses_another_struct() {
-    let flags = "AlloyExperimentalSupertypes = true\nAlloyExperimentalNewtypeSyntax = true\n";
     let src = r#"struct Door
     open: boolean
 end
@@ -2217,7 +2203,7 @@ make<<Door>>(1, {})
 show(2)
 print(d, b, k, c, u)
 "#;
-    let Some(bad) = reports_under(src, "struct-supertype", flags) else {
+    let Some(bad) = reports(src, "struct-supertype") else {
         return;
     };
     let lines: Vec<usize> = (43..=49)
@@ -2280,9 +2266,6 @@ print(last, at, text, copy, hit, ok)
     assert!(bad[0].contains("'number', but got 'string'"), "{}", bad[0]);
 }
 
-const GENERATOR_FLAGS: &str =
-    "AlloyExperimentalGeneratorSyntax = true\nAlloyExperimentalGeneratorAnalysis = true\n";
-
 /// The item type of a generator reaches the reader: through
 /// `to_table`, a `for` loop, and a `map`. A declared union takes each
 /// of its members.
@@ -2314,7 +2297,7 @@ for id in ids(2) do
 end
 print(all, texts, mixed, steps)
 "#;
-    let Some(bad) = reports_under(src, "generators", GENERATOR_FLAGS) else {
+    let Some(bad) = reports(src, "generators") else {
         return;
     };
 
@@ -2347,7 +2330,7 @@ end
 local texts: { string } = rest(1, 2):to_table()
 print(wrong, words, drifts, texts)
 "#;
-    let Some(bad) = reports_under(src, "generators-bad", GENERATOR_FLAGS) else {
+    let Some(bad) = reports(src, "generators-bad") else {
         return;
     };
 
@@ -2375,12 +2358,30 @@ print(wrong, words, drifts, texts)
         "{}",
         bad[3]
     );
+}
 
-    // With the syntax flag alone, a call of a generator reads as `any`.
-    let syntax = reports_under(
-        src,
-        "generators-any",
-        "AlloyExperimentalGeneratorSyntax = true\n",
+/// `Signal.collect` and a remote's `collect` take an array of initial
+/// entries. An entry is the first value of an event, so the checker
+/// reads the array as that type and refuses another one.
+#[test]
+fn collect_takes_initial_entries_of_the_first_value_type() {
+    let good = "import { Signal } from \"@alloy/std/signal\"\n\nexport remote Score(points: number) from server\n\nlocal changed: Signal<number, string> = Signal.new()\nlocal drain = Signal.collect(changed, [ 1, 2 ])\nlocal id: number, name: string = drain()\nlocal Players = game:GetService(\"Players\")\nlocal joined = Signal.collect(Players.PlayerAdded, Players:GetPlayers())\nlocal plain = Signal.collect(changed)\nlocal scores = Score.collect([ 3, 4 ])\nlocal unseeded = Score.collect()\nprint(id, name, joined, plain, scores, unseeded)\n";
+    analyze(good, "collect-initial-good");
+
+    let bad = "import { Signal } from \"@alloy/std/signal\"\n\nexport remote Score(points: number) from server\n\nlocal changed: Signal<number> = Signal.new()\nlocal drain = Signal.collect(changed, [ \"a\" ])\nlocal scores = Score.collect([ \"b\" ])\nprint(drain, scores)\n";
+    let Some(reported) = reports(bad, "collect-initial-bad") else {
+        return;
+    };
+    assert_eq!(reported.len(), 2, "{reported:?}");
+    assert!(reported[0].contains("(6,"), "{reported:?}");
+    assert!(reported[1].contains("(7,"), "{reported:?}");
+}
+
+/// `new Signal<<A, B>>()` names the payload types of a std signal.
+#[test]
+fn a_std_signal_takes_its_payload_types_at_new() {
+    analyze(
+        "import { Signal } from \"@alloy/std/signal\"\n\nconst a = new Signal<<number, string>>()\nconst b = new Signal<<number>>()\na:Fire(1, \"x\")\nb:Fire(2)\nprint(a, b)\n",
+        "std_signal_new_args",
     );
-    assert_eq!(syntax, Some(Vec::new()));
 }

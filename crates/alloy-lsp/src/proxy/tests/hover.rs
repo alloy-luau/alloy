@@ -427,7 +427,9 @@ fn a_star_alias_of_an_alloy_module_hovers_as_the_module() {
 
     assert_eq!(
         hover("Ty from", "Ty").as_deref(),
-        Some("```alloy\nimport * as Ty from \"./types\"\n```\nExports: `Blade`, `Hit`, `Id`")
+        Some(
+            "```alloy\nimport * as Ty from \"./types\"\n```\n| Export | Kind |\n| --- | --- |\n| `Blade` | struct |\n| `Hit` | enum |\n| `Id` | type |"
+        )
     );
     assert_eq!(hover("Ty.Hit", "Ty"), hover("Ty from", "Ty"));
     // A member of another name, and a Luau module, keep the child's answer.
@@ -450,7 +452,9 @@ fn a_star_alias_of_a_self_import_hovers_in_an_init_script() {
 
     assert_eq!(
         hover("init.server.aly").as_deref(),
-        Some("```alloy\nimport * as M from '@self/a'\n```\nExports: `A`")
+        Some(
+            "```alloy\nimport * as M from '@self/a'\n```\n| Export | Kind |\n| --- | --- |\n| `A` | value |"
+        )
     );
     assert_eq!(hover("main.aly"), None);
 
@@ -479,7 +483,7 @@ fn a_star_alias_lists_a_name_passed_on_with_export_from() {
     assert_eq!(
         star_module_hover(src, "Game", 12, Some(&dir.join("main.aly")), &[]).as_deref(),
         Some(
-            "```alloy\nimport * as Game from './game/scoring'\n```\nExports: `BONUS`, `Scored`, `Count`"
+            "```alloy\nimport * as Game from './game/scoring'\n```\n| Export | Kind |\n| --- | --- |\n| `BONUS` | value |\n| `Scored` | type |\n| `Count` | type |"
         )
     );
 
@@ -563,7 +567,7 @@ pub(crate) fn a_hover_on_a_std_type_lists_its_members() {
     let text = alloy::docs::type_markdown("HashMap").expect("HashMap");
 
     assert!(text.contains("A map with methods"), "the overview stays");
-    assert!(text.contains("Members: `new`, `from`, `get`"), "{text}");
+    assert!(text.contains("| Member | Kind |\n| --- | --- |\n| `new` | static |\n| `from` | static |\n| `get` | method |"), "{text}");
     assert!(!text.contains("|---|"), "no table is left");
 }
 /// A match lowers to one expression, so a `case` binding has no
@@ -2998,7 +3002,7 @@ fn a_std_import_name_hovers_as_the_std() {
         alias.contains("The std `HashMap`, imported as `Map`"),
         "{alias}"
     );
-    assert!(alias.contains("Members: "), "{alias}");
+    assert!(alias.contains("| Member | Kind |"), "{alias}");
 
     let runtime = at("SignalConnection?").expect("the type");
     assert!(runtime.contains("type SignalConnection = {"), "{runtime}");

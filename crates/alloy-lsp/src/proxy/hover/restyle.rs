@@ -536,7 +536,7 @@ pub(crate) fn declares_a_struct(doc: &Doc, name: &str) -> bool {
 /// write such a type bare.
 pub(crate) fn std_generic(name: &str) -> bool {
     alloy::std_names::is_std_name(name)
-        && alloy::RUNTIME
+        && alloy::runtime::SOURCE
             .split_once(&format!("export type {name}<"))
             .and_then(|(_, rest)| rest.split_once('>'))
             .is_some_and(|(params, _)| params.split(',').any(|p| !p.contains('=')))

@@ -2106,6 +2106,7 @@ impl<'s> Desugar<'s> {
                     .value_sink
                     .clone()
                     .unwrap_or_else(|| "return ".to_string());
+                self.note_emit_layout(anchor, &r.values);
                 self.generate(anchor, &lead);
                 self.stitch(r.span, &stmt_children(stmt), |d, child| match child {
                     Child::Expr(e) => d.expr(e),
@@ -2544,19 +2545,6 @@ impl<'s> Desugar<'s> {
     fn append_stmt(&mut self, a: &Assign) {
         let anchor = self.byte_start(a.span);
 
-        if !self.options.fflags.on(&crate::fflags::WALRUS_SYNTAX) {
-            self.diagnose(
-                a.op,
-                &format!(
-                    "`:=` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::WALRUS_SYNTAX.name
-                ),
-            );
-            self.generate(anchor, "");
-
-            return;
-        }
-
         if a.targets.len() != 1 || a.values.len() != 1 {
             self.diagnose(a.span, "`:=` takes one target and one value");
             self.generate(anchor, "");
@@ -2564,7 +2552,7 @@ impl<'s> Desugar<'s> {
             return;
         }
 
-        let checked = self.options.check && self.options.fflags.on(&crate::fflags::WALRUS_ANALYSIS);
+        let checked = self.options.check;
         let target = self.render_to_side(&a.targets[0]);
         let value = self.render_to_side(&a.values[0]);
         let std = self.std();
@@ -2623,21 +2611,6 @@ impl<'s> Desugar<'s> {
 
         let coalesce = self.is_coalesce_assign(a.op);
         let logical = self.logical_assign(a.op);
-
-        if let Some(word) = logical
-            && !self
-                .options
-                .fflags
-                .on(&crate::fflags::LOGICAL_ASSIGN_SYNTAX)
-        {
-            self.diagnose(
-                a.op,
-                &format!(
-                    "`{word}=` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
-                    crate::fflags::LOGICAL_ASSIGN_SYNTAX.name
-                ),
-            );
-        }
 
         self.chain_anchor = anchor;
         let (guard, target) = self.target_parts(&a.targets[0], coalesce || logical.is_some());
@@ -3534,6 +3507,33 @@ impl<'s> Desugar<'s> {
         (self.barrier, self.value_sink) = saved;
     }
 
+    /// Records each value of a written-in `return` that starts on a later
+    /// line, when other text stands before the `return` on its line. The
+    /// walk stops at a nested block: its statements are the source's.
+    fn note_emit_layout(&mut self, anchor: u32, values: &[Expr]) {
+        let line_start = self.src[..anchor as usize].rfind('\n').map_or(0, |n| n + 1);
+
+        if self.src[line_start..anchor as usize].trim().is_empty() {
+            return;
+        }
+
+        let mut stack: Vec<&Expr> = values.iter().collect();
+
+        while let Some(e) = stack.pop() {
+            let at = self.byte_start(e.span());
+
+            if self.src[anchor as usize..at as usize].contains('\n') {
+                self.emit_layout.push(at);
+            }
+
+            stack.extend(expr_children(e).into_iter().filter_map(|c| match c {
+                Child::Expr(e) => Some(e),
+
+                _ => None,
+            }));
+        }
+    }
+
     /// `|a, b| value` becomes `function(a, b) return value end`. The
     /// parameters copy as written, and the block writes the `return`.
     fn lambda(&mut self, span: TokSpan, body: &FunctionBody) {
@@ -3927,8 +3927,7 @@ impl<'s> Desugar<'s> {
         // `yield` and the two artifacts keep one shape.
         if generator {
             let std = self.std();
-            let checked =
-                self.options.check && self.options.fflags.on(&crate::fflags::GENERATOR_ANALYSIS);
+            let checked = self.options.check;
             let name = match checked {
                 true => "generator_checked",
 

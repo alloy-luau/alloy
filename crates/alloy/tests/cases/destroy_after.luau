@@ -1,5 +1,5 @@
 local __alloy = require("@alloy") local Timer = {} Timer.__index = Timer type Timer = typeof(setmetatable(({} :: any) :: {
-left: number,
+    left: number,
  }, Timer)) setmetatable(Timer, { __call = function(_, f: { left: number }): Timer  return ((setmetatable(f, Timer) :: any) :: Timer) end }) function Timer.new(f: { left: number }): Timer return Timer(f) end Timer.__tostring = function(s) return __alloy.show_struct("Timer", s, { "left" }) end
 
 do

@@ -1571,12 +1571,58 @@ pub(crate) fn in_runtime_require(shadow: &str, line: u32, character: u32) -> boo
 /// touches generated text, or an unused-variable lint for a name that an
 /// intrinsic such as `$nameof` consumed. Errors in generated text stay;
 /// they map to the construct that produced them.
+#[cfg(test)]
 pub(crate) fn keep_diagnostic(
     d: &Value,
     doc: &Doc,
     doc_path: Option<&Path>,
     lint_config: &alloy::config::LintConfig,
 ) -> bool {
+    keep_diagnostic_in(d, &KeepContext::new(doc, doc_path), lint_config)
+}
+
+/// What `keep_diagnostic` reads of one document. The directive scan and
+/// the import check give the same answer for each report of a file, and
+/// the child sends hundreds for one file. Read once per file, they cost
+/// once. Read per report, they held the state lock for seconds when the
+/// workspace opened.
+pub(crate) struct KeepContext<'a> {
+    doc: &'a Doc,
+    doc_path: Option<&'a Path>,
+    silence: alloy::directives::Directives,
+    import_lines: std::cell::OnceCell<Vec<usize>>,
+}
+
+impl<'a> KeepContext<'a> {
+    pub(crate) fn new(doc: &'a Doc, doc_path: Option<&'a Path>) -> Self {
+        Self {
+            doc,
+            doc_path,
+            silence: alloy::directives::scan(&doc.source),
+            import_lines: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The lines of the imports the build reports on.
+    fn import_lines(&self) -> &[usize] {
+        self.import_lines.get_or_init(|| match self.doc_path {
+            Some(path) => alloy::modules::import_problems_for_file(path, None, &self.doc.source)
+                .iter()
+                .map(|p| alloy::directives::line_of(&self.doc.source, p.start as usize))
+                .collect(),
+
+            None => Vec::new(),
+        })
+    }
+}
+
+/// `keep_diagnostic` for one report of a list that shares `ctx`.
+pub(crate) fn keep_diagnostic_in(
+    d: &Value,
+    ctx: &KeepContext,
+    lint_config: &alloy::config::LintConfig,
+) -> bool {
+    let doc = ctx.doc;
     let message = d.get("message").and_then(Value::as_str).unwrap_or_default();
 
     // Alloy owns the unused-name lints, in the words of what the source
@@ -1619,7 +1665,7 @@ pub(crate) fn keep_diagnostic(
     // silence the checker too. The shadow keeps the source's lines, so
     // the line is the same. The kind before the colon is the name an
     // `--@alloy-ignore-start` may carry.
-    let silence = alloy::directives::scan(&doc.source);
+    let silence = &ctx.silence;
     // `friendly_message` renames an `Unknown require` report to
     // `UnknownModule`; a region names what the author reads.
     let kind = if message.contains("Unknown require") {
@@ -1638,6 +1684,20 @@ pub(crate) fn keep_diagnostic(
     if message
         .to_ascii_lowercase()
         .starts_with("samelinestatement")
+    {
+        return false;
+    }
+
+    // A lambda body over several lines: the checker measures the
+    // `return` the emit wrote, at a column the source never gave a
+    // statement. A badly indented statement of the source still reports.
+    if message.starts_with("MultiLineStatement")
+        && let Some(out) = &doc.output
+        && let Some(((sl, _), _)) = d.get("range").and_then(range_of)
+        && out
+            .emit_layout
+            .iter()
+            .any(|&b| alloy::directives::line_of(&doc.source, b as usize) == sl as usize)
     {
         return false;
     }
@@ -1693,11 +1753,9 @@ pub(crate) fn keep_diagnostic(
     // An import the build reports on reads in Alloy's words, which name
     // what the module exports; the checker's report on the same line is
     // the same problem told as a missing key.
-    if let Some(path) = doc_path
+    if ctx.doc_path.is_some()
         && let Some(((sl, _), _)) = d.get("range").and_then(range_of)
-        && alloy::modules::import_problems_for_file(path, None, &doc.source)
-            .iter()
-            .any(|p| alloy::directives::line_of(&doc.source, p.start as usize) == sl as usize)
+        && ctx.import_lines().contains(&(sl as usize))
     {
         return false;
     }
@@ -1741,7 +1799,7 @@ pub(crate) fn keep_diagnostic(
         && let Some(((sl, _), _)) = d.get("range").and_then(range_of)
         && out.lints.iter().any(|l| {
             names.contains(&l.name)
-                && alloy::lint::level_in(lint_config, &silence, l.name) != alloy::lint::Level::Allow
+                && alloy::lint::level_in(lint_config, silence, l.name) != alloy::lint::Level::Allow
                 && alloy::directives::line_of(&doc.source, l.start as usize) == sl as usize
         })
     {
@@ -1786,7 +1844,68 @@ pub(crate) fn statement_range(d: &mut Value, doc: &Doc, line: usize) {
 /// A child message as the editor should read it: a mirror path reads as
 /// the real one, and an unresolved require is an `UnknownModule` error
 /// over the whole import, naming the module the source asked for.
+#[cfg(test)]
 pub(crate) fn friendly_message(d: &mut Value, doc: &Doc, st: &State) {
+    friendly_message_in(d, doc, st, &Wording::new(doc, st));
+}
+
+/// What the rewrite of a child report reads of one document: its URI
+/// and the shapes it knows. Both are the same for every report of the
+/// file. `known_shapes_at` clones the shapes of every open document, so
+/// a list of reports reads them once.
+pub(crate) struct Wording {
+    here: Option<String>,
+    /// The shapes the fold reads, with the views it builds once.
+    fold: alloy::shapes::FoldSet<'static>,
+    /// The same shapes, with the private methods of the project's impls
+    /// on each struct, for the Alloy wording.
+    shapes: Vec<alloy::declarations::Shape>,
+}
+
+impl Wording {
+    pub(crate) fn new(doc: &Doc, st: &State) -> Self {
+        let here = st
+            .docs
+            .iter()
+            .find(|(_, other)| std::ptr::eq(*other, doc))
+            .map(|(uri, _)| uri.clone());
+        // A type inside a message reads as a hover does: the runtime's
+        // names go, and a struct's private view folds to the struct.
+        let known = st.known_shapes_at(here.as_deref());
+        // A private method sits outside the struct's public table, so the
+        // checker reads a call of one from another file as a member the
+        // struct has not got. The rewrite names a private member off the
+        // shape, the way it names a private field, so the methods the
+        // project's impls keep to themselves join the shapes here. `alloy
+        // flux` feeds its own rewrite the same list.
+        let privates = st.project_impls();
+        let mut shapes = known.shapes.clone();
+
+        for shape in &mut shapes {
+            let alloy::declarations::Shape::Struct { name, fields, .. } = shape else {
+                continue;
+            };
+            let Some((_, names)) = privates.privates.iter().find(|(t, _)| t == name) else {
+                continue;
+            };
+
+            for n in names {
+                if !fields.iter().any(|(f, _)| f == n) {
+                    fields.push((n.clone(), true));
+                }
+            }
+        }
+
+        Self {
+            here,
+            fold: alloy::shapes::FoldSet::new(known),
+            shapes,
+        }
+    }
+}
+
+/// `friendly_message` for one report of a list that shares `wording`.
+pub(crate) fn friendly_message_in(d: &mut Value, doc: &Doc, st: &State, wording: &Wording) {
     // A cyclic type prints to megabytes at the child's limit: one jecs
     // `World` report was 8 MB, and the fold below spent 8 s on it while
     // every request waited for the state lock. `alloy flux` reads the
@@ -1812,46 +1931,16 @@ pub(crate) fn friendly_message(d: &mut Value, doc: &Doc, st: &State) {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let here = st
-        .docs
-        .iter()
-        .find(|(_, other)| std::ptr::eq(*other, doc))
-        .map(|(uri, _)| uri.clone());
-    // A type inside a message reads as a hover does: the runtime's
-    // names go, and a struct's private view folds to the struct.
-    let mut known = st.known_shapes_at(here.as_deref());
+    let here = wording.here.clone();
 
     if let Some(message) = d.get("message").and_then(Value::as_str) {
         let mut folded = json!(message);
         strip_std_prefix(&mut folded);
-        let text = alloy::shapes::fold(folded.as_str().unwrap_or(message), &known);
+        let text = alloy::shapes::fold_in(folded.as_str().unwrap_or(message), &wording.fold);
         d["message"] = json!(alloy::shapes::friendly_text(&text));
     }
 
-    // A private method sits outside the struct's public table, so the
-    // checker reads a call of one from another file as a member the
-    // struct has not got. The rewrite names a private member off the
-    // shape, the way it names a private field, so the methods the
-    // project's impls keep to themselves join the shapes here. `alloy
-    // flux` feeds its own rewrite the same list.
-    let privates = st.project_impls();
-
-    for shape in &mut known.shapes {
-        let alloy::declarations::Shape::Struct { name, fields, .. } = shape else {
-            continue;
-        };
-        let Some((_, names)) = privates.privates.iter().find(|(t, _)| t == name) else {
-            continue;
-        };
-
-        for n in names {
-            if !fields.iter().any(|(f, _)| f == n) {
-                fields.push((n.clone(), true));
-            }
-        }
-    }
-
-    alloy_wording(d, doc, here.as_deref(), &known.shapes, &raw);
+    alloy_wording(d, doc, here.as_deref(), &wording.shapes, &raw);
 
     let Some(message) = d.get("message").and_then(Value::as_str) else {
         return;

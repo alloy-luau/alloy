@@ -1,19 +1,11 @@
-//! Generators, `function*` and `yield`: what each artifact holds under
-//! its flags, what the ship artifact gives when it runs, and what the
-//! source reports.
+//! Generators, `function*` and `yield`: what each artifact holds, what
+//! the ship artifact gives when it runs, and what the source reports.
 
 use std::fs;
 use std::process::Command;
 
-use alloy::EmitOptions;
-
-fn compiled(src: &str, fflags: &str) -> alloy::Output {
-    let options = EmitOptions {
-        fflags: toml::from_str(fflags).unwrap(),
-        ..EmitOptions::default()
-    };
-
-    alloy::compile_with(src, &options).unwrap()
+fn compiled(src: &str) -> alloy::Output {
+    alloy::compile(src).unwrap()
 }
 
 fn messages(out: &alloy::Output) -> Vec<&str> {
@@ -31,7 +23,7 @@ fn run(name: &str, ship: &str) -> Option<String> {
     let dir = std::env::temp_dir().join(format!("alloy-generators-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("alloy.luau"), alloy::RUNTIME).unwrap();
+    alloy::runtime::write(&dir).unwrap();
     fs::write(
         dir.join(".luaurc"),
         "{ \"aliases\": { \"alloy\": \"./alloy\" } }\n",
@@ -53,15 +45,11 @@ fn run(name: &str, ship: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr))
 }
 
-const SYNTAX: &str = "AlloyExperimentalGeneratorSyntax = true\n";
-const BOTH: &str =
-    "AlloyExperimentalGeneratorSyntax = true\nAlloyExperimentalGeneratorAnalysis = true\n";
-
 const IDS: &str = "function* ids(n: number)\n    for i = 1, n do\n        yield i\n    end\nend\nfor id in ids(3) do print(id) end\nlocal evens = ids(10):filter(function(x) return x % 2 == 0 end):to_table()\nprint(table.concat(evens, \" \"))\n";
 
 #[test]
 fn a_generator_wraps_its_body_and_keeps_its_lines() {
-    let out = compiled(IDS, SYNTAX);
+    let out = compiled(IDS);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(
         out.ship
@@ -81,7 +69,7 @@ fn a_generator_wraps_its_body_and_keeps_its_lines() {
 
 #[test]
 fn a_generator_gives_its_values_to_a_loop_and_to_the_iter_methods() {
-    let out = compiled(IDS, SYNTAX);
+    let out = compiled(IDS);
 
     if let Some(printed) = run("ids", &out.ship) {
         assert_eq!(printed, "1\n2\n3\n2 4 6 8 10\n", "{printed}");
@@ -124,7 +112,7 @@ print(yield, table.concat(words():to_table(), ","), table.concat(squares(3):to_t
 print(table.concat(Bag.each(2, 9):to_table(), ","), table.concat(Bag:own():to_table(), ","))
 print(table.concat(forever():take(2):to_table(), ","), steps)
 "#;
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert_eq!(
         out.ship.lines().count(),
@@ -152,12 +140,12 @@ print(table.concat(forever():take(2):to_table(), ","), steps)
     }
 }
 
-/// The analysis flag changes the check artifact alone. A declared
-/// return type gives the `yield` parameter its item type.
+/// The check artifact alone holds the typed form. A declared return
+/// type gives the `yield` parameter its item type.
 #[test]
-fn the_analysis_flag_types_the_check_artifact() {
+fn the_check_artifact_types_a_generator() {
     let src = "local function* ids()\n    yield 1\nend\nlocal function* words(): Iter<string>\n    yield \"a\"\nend\nprint(ids, words)\n";
-    let typed = compiled(src, BOTH);
+    let typed = compiled(src);
     assert_eq!(messages(&typed), [] as [&str; 0]);
     assert!(
         typed
@@ -175,36 +163,6 @@ fn the_analysis_flag_types_the_check_artifact() {
     );
     assert!(!typed.ship.contains("generator_checked"), "{}", typed.ship);
     assert_eq!(typed.check.lines().count(), src.lines().count());
-
-    let untyped = compiled(src, SYNTAX);
-    assert!(
-        !untyped.check.contains("generator_checked"),
-        "{}",
-        untyped.check
-    );
-    assert!(
-        untyped
-            .check
-            .contains("__alloy.generator(function(__yield)"),
-        "{}",
-        untyped.check
-    );
-}
-
-#[test]
-fn a_generator_with_the_flag_off_names_the_flag() {
-    // The analysis flag alone turns nothing on.
-    for fflags in ["", "AlloyExperimentalGeneratorAnalysis = true\n"] {
-        let out = compiled(IDS, fflags);
-        let messages = messages(&out);
-
-        assert_eq!(messages.len(), 1, "{messages:?}");
-        assert!(
-            messages[0].contains("AlloyExperimentalGeneratorSyntax = true"),
-            "{messages:?}"
-        );
-        assert_eq!(line_of(IDS, &out.diagnostics[0]), 1);
-    }
 }
 
 /// With no `function*` open, `yield` is the name Luau reads.
@@ -212,13 +170,11 @@ fn a_generator_with_the_flag_off_names_the_flag() {
 fn a_yield_outside_a_generator_is_a_name() {
     let src = "local function yield(x: number) return x end\nlocal t = { yield = yield }\nyield(1)\nprint(yield(2), t.yield(3))\n";
 
-    for fflags in ["", SYNTAX] {
-        let out = compiled(src, fflags);
-        assert_eq!(messages(&out), [] as [&str; 0]);
-        assert!(out.ship.starts_with(src.trim_end()), "{}", out.ship);
-    }
+    let out = compiled(src);
+    assert_eq!(messages(&out), [] as [&str; 0]);
+    assert!(out.ship.starts_with(src.trim_end()), "{}", out.ship);
 
-    let out = compiled("local function f(x)\n    yield x\nend\nprint(f)\n", SYNTAX);
+    let out = compiled("local function f(x)\n    yield x\nend\nprint(f)\n");
     assert_eq!(
         messages(&out),
         ["`yield` is a statement of a generator; declare the function with `function*`"]
@@ -234,7 +190,7 @@ fn a_yield_outside_a_generator_is_a_name() {
 #[test]
 fn a_local_named_yield_in_a_generator_stays_a_name() {
     let src = "local function* f()\n    local yield = { n = 1 }\n    yield.n = 2\n    yield = { n = 3 }\n    print(yield.n)\nend\nprint(f)\n";
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     assert_eq!(messages(&out), [] as [&str; 0]);
     assert!(out.ship.contains("    yield.n = 2\n"), "{}", out.ship);
     assert!(!out.ship.contains("__yield("), "{}", out.ship);
@@ -257,7 +213,7 @@ local function* c()
 end
 print(a, b, c)
 "#;
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     let found: Vec<(usize, &str)> = out
         .diagnostics
         .iter()
@@ -287,7 +243,7 @@ print(a, b, c)
 #[test]
 fn a_generator_takes_no_async_and_no_await() {
     let src = "async function* a()\n    yield 1\nend\nlocal function* b()\n    local v = await a()\n    yield v\nend\nprint(b)\n";
-    let out = compiled(src, SYNTAX);
+    let out = compiled(src);
     let found: Vec<(usize, &str)> = out
         .diagnostics
         .iter()

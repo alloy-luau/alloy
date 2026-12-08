@@ -70,7 +70,8 @@ fn a_package_names_the_runtime_of_the_game() {
 
     assert_eq!(alias("packages/.ember/lib"), "../../../build/alloy");
     assert_eq!(alias(""), "./build/alloy");
-    assert!(st.mirror.join("build/alloy.luau").is_file());
+    assert!(st.mirror.join("build/alloy/init.luau").is_file());
+    assert!(st.mirror.join("build/alloy/std/core.luau").is_file());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -664,14 +665,18 @@ pub(crate) fn mount_aliases_off_leaves_the_luau_config_alone() {
 }
 #[test]
 pub(crate) fn a_mirrored_sourcemap_points_at_luau() {
-    let text = r#"{"name":"game","className":"DataModel","children":[{"name":"Shared","className":"ModuleScript","filePaths":["src/shared/init.aly"],"children":[{"name":"Alloy","className":"ModuleScript","filePaths":["build/alloy.luau"]}]}]}"#;
+    let text = r#"{"name":"game","className":"DataModel","children":[{"name":"Shared","className":"ModuleScript","filePaths":["src/shared/init.aly"],"children":[{"name":"Alloy","className":"ModuleScript","filePaths":["build/alloy/init.luau"],"children":[{"name":"std","className":"Folder","children":[{"name":"core","className":"ModuleScript","filePaths":["build/alloy/std/core.luau"]}]}]}]}]}"#;
     let root = Path::new("/w");
     let out = mirrored_sourcemap(text, &root.join("src"), Some(&root.join("build")), root);
     let json: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(json["children"][0]["filePaths"][0], "src/shared/init.luau");
+    // Each module of the runtime moves with the main module, so a
+    // require of one finds the mirror's copy.
+    let alloy = &json["children"][0]["children"][0];
+    assert_eq!(alloy["filePaths"][0], "src/alloy/init.luau");
     assert_eq!(
-        json["children"][0]["children"][0]["filePaths"][0],
-        "src/alloy.luau"
+        alloy["children"][0]["children"][0]["filePaths"][0],
+        "src/alloy/std/core.luau"
     );
 }
 #[test]
@@ -1434,4 +1439,115 @@ fn a_new_folder_reaches_the_mirror_sourcemap() {
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(!after.contains("providers"), "{after}");
+}
+
+/// `controls` imports `GunProvider` for a type alone, and `GunProvider`
+/// imports `controls` for its values. The build drops the type import,
+/// but the shadow kept its require, and luau-lsp reported "Cyclic
+/// dependencies" on both files. The shadow now cuts that import as
+/// `alloy flux` does. A type import that closes no cycle keeps its
+/// typed require.
+#[test]
+fn a_type_import_that_closes_a_cycle_requires_nothing_in_the_shadow() {
+    let dir = alias_root(
+        "type-cycle",
+        &[
+            ("alloy.toml", "[build]\nin = \"src\"\nout = \"build\"\n"),
+            (
+                "src/gun/controls.aly",
+                "import type { GunProvider } from '../providers/GunProvider'\n\nexport function bind(p: GunProvider) -> number\n    return p.ammo\nend\n",
+            ),
+            (
+                "src/providers/GunProvider.aly",
+                "import * as controls from '../gun/controls'\n\nexport type GunProvider = { ammo: number }\n\nexport function start() -> number\n    return controls.bind({ ammo = 3 })\nend\n",
+            ),
+            (
+                "src/hud.aly",
+                "import type { GunProvider } from './providers/GunProvider'\n\nexport function ammo(p: GunProvider) -> number\n    return p.ammo\nend\n",
+            ),
+        ],
+    );
+    let server = Server::new(
+        Box::new(std::io::sink()),
+        Box::new(std::io::sink()),
+        Vec::new(),
+        None,
+    );
+
+    {
+        let mut st = server.state.lock().expect("state");
+        st.root = Some(dir.clone());
+        st.mirror = dir.join("mirror");
+    }
+
+    let shadow = |rel: &str| {
+        let uri = path_to_uri(&dir.join(rel));
+        let text = std::fs::read_to_string(dir.join(rel)).expect("source");
+        server.open_doc(&uri, text, 1, true);
+
+        server.state.lock().expect("state").docs[&uri]
+            .shadow
+            .clone()
+    };
+    let controls = shadow("src/gun/controls.aly");
+    let provider = shadow("src/providers/GunProvider.aly");
+    let hud = shadow("src/hud.aly");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let first = controls.lines().next().unwrap_or_default();
+    assert!(first.contains("type GunProvider = any"), "{controls}");
+    assert!(!first.contains("GunProvider')"), "{controls}");
+    assert!(
+        provider.contains("require('../gun/controls')"),
+        "{provider}"
+    );
+    assert!(hud.contains("require('./providers/GunProvider')"), "{hud}");
+    assert!(hud.contains(".GunProvider"), "{hud}");
+}
+
+/// The cut reads an `@alias` spec as the build does, so a cycle that an
+/// aliased `import type` closes requires nothing in the shadow either.
+#[test]
+fn a_type_import_through_an_alias_that_closes_a_cycle_requires_nothing() {
+    let dir = alias_root(
+        "type-cycle-alias",
+        &[
+            ("alloy.toml", "[build]\nin = \"src\"\nout = \"build\"\n"),
+            (
+                ".luaurc",
+                "{ \"aliases\": { \"providers\": \"src/providers\" } }\n",
+            ),
+            (
+                "src/gun/controls.aly",
+                "import type { GunProvider } from '@providers/GunProvider'\n\nexport function bind(p: GunProvider) -> number\n    return p.ammo\nend\n",
+            ),
+            (
+                "src/providers/GunProvider.aly",
+                "import * as controls from '../gun/controls'\n\nexport type GunProvider = { ammo: number }\n\nexport function start() -> number\n    return controls.bind({ ammo = 3 })\nend\n",
+            ),
+        ],
+    );
+    let server = Server::new(
+        Box::new(std::io::sink()),
+        Box::new(std::io::sink()),
+        Vec::new(),
+        None,
+    );
+
+    {
+        let mut st = server.state.lock().expect("state");
+        st.root = Some(dir.clone());
+        st.mirror = dir.join("mirror");
+    }
+
+    let uri = path_to_uri(&dir.join("src/gun/controls.aly"));
+    let text = std::fs::read_to_string(dir.join("src/gun/controls.aly")).expect("source");
+    server.open_doc(&uri, text, 1, true);
+    let controls = server.state.lock().expect("state").docs[&uri]
+        .shadow
+        .clone();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let first = controls.lines().next().unwrap_or_default();
+    assert!(first.contains("type GunProvider = any"), "{controls}");
 }

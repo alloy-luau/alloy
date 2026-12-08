@@ -310,7 +310,7 @@ impl State {
         };
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let aliases = project_aliases(&dir, self.root.as_deref());
-        let mounts = self.instance_mounts();
+        let (mounts, runtime) = self.instance_tree();
         let input = self.input_dir();
         let taken = imports::imported_specs(&doc.source);
         let services = imports::imported_services(&doc.source);
@@ -357,6 +357,13 @@ impl State {
             };
 
             if ignored.hides(item, instance) {
+                return false;
+            }
+
+            // The runtime and each module under it are the compiler's
+            // own. A name of the std comes in by its import, and the
+            // rest is no module the author requires.
+            if !runtime.is_empty() && instance_segments(instance).starts_with(&runtime) {
                 return false;
             }
 

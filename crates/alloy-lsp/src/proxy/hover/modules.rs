@@ -406,20 +406,48 @@ pub(crate) fn star_module_hover(
         return None;
     }
 
-    let mut names: Vec<String> = Vec::new();
+    let mut rows: Vec<(String, &str)> = Vec::new();
 
     for export in imports::exports_of_file(&target, 0) {
-        if !export.is_default && !names.contains(&export.name) {
-            names.push(export.name);
+        if !export.is_default && !rows.iter().any(|(n, _)| *n == export.name) {
+            let kind = export_kind(&export);
+            rows.push((export.name, kind));
         }
     }
 
-    let exports: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    Some(format!("```alloy\n{line}\n```\n{}", exports_table(&rows)))
+}
 
-    Some(format!(
-        "```alloy\n{line}\n```\nExports: {}",
-        exports.join(", ")
-    ))
+/// The word the export table shows for an export, from the completion
+/// kind the index gives it.
+fn export_kind(export: &imports::Export) -> &'static str {
+    if export.is_attribute {
+        return "attribute";
+    }
+
+    match export.kind {
+        3 => "function",
+        7 => "struct",
+        8 => "type",
+        9 => "namespace",
+        13 => "enum",
+        23 => "remote",
+        _ if export.is_type => "type",
+        _ => "value",
+    }
+}
+
+/// The exports of a module as a Markdown table, one row each, in the
+/// order the module declares them. A row with no kind leaves its cell
+/// empty.
+pub(crate) fn exports_table(rows: &[(String, &str)]) -> String {
+    let mut out = String::from("| Export | Kind |\n| --- | --- |");
+
+    for (name, kind) in rows {
+        out.push_str(&format!("\n| `{name}` | {kind} |"));
+    }
+
+    out
 }
 
 /// The hover of a name a std import binds. The emit reads the std from
@@ -447,17 +475,16 @@ pub(crate) fn std_import_hover(source: &str, word: &str, start: usize) -> Option
         let attributes = alloy::std_names::ATTRIBUTES
             .iter()
             .filter(|(m, _)| module.is_empty() || *m == module)
-            .flat_map(|(_, names)| names.iter().map(|n| format!("`@{n}`")));
-        let exports: Vec<String> = names
+            .flat_map(|(_, names)| names.iter().map(|n| (format!("@{n}"), "attribute")));
+        // The std list holds names only, so a name other than an
+        // attribute has no kind to show.
+        let rows: Vec<(String, &str)> = names
             .iter()
-            .map(|n| format!("`{n}`"))
+            .map(|n| (n.to_string(), ""))
             .chain(attributes)
             .collect();
 
-        return Some(format!(
-            "```alloy\n{line}\n```\nExports: {}",
-            exports.join(", ")
-        ));
+        return Some(format!("```alloy\n{line}\n```\n{}", exports_table(&rows)));
     }
 
     let entry = super::super::navigation::import_entries(source)
@@ -495,7 +522,7 @@ fn runtime_type(name: &str) -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     let mut depth = 0i32;
 
-    for line in alloy::RUNTIME
+    for line in alloy::runtime::SOURCE
         .lines()
         .skip_while(|l| !(l.starts_with(&head) && l[head.len()..].starts_with([' ', '<', '='])))
     {
@@ -548,6 +575,12 @@ pub(crate) fn module_target(
     aliases: &[(String, PathBuf)],
 ) -> Option<PathBuf> {
     let dir = from.and_then(Path::parent);
+
+    // A std spec is a name of the std, not a file of the project; see
+    // `alloy::modules::resolve`.
+    if alloy::std_names::module_of_spec(spec).is_some() {
+        return None;
+    }
 
     if let Some(tail) = spec.strip_prefix("@self/") {
         if !alloy::build::is_init(from?) {
@@ -608,6 +641,7 @@ impl RemoteSpec {
             "call" => self.answers && self.fires(side),
             "fire_all" | "fire_except" => self.from_server && self.fires(side),
             "on" | "once" | "wait" => self.handles(side),
+            "collect" => !self.answers && self.handles(side),
             "on_ratelimited" => self.ratelimited && self.handles(side),
             _ => true,
         }

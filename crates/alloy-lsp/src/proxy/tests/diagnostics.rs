@@ -1127,28 +1127,7 @@ pub(crate) fn the_compiler_errors_carry_their_quick_fixes() {
 
     // A match over a string union: each new arm is the literal.
     let src = "type Mode = \"idle\" | \"run\"\n\nlocal function show(m: Mode?)\n    match m with\n        case \"idle\" then print(1)\n    end\nend\n\nshow(nil)\n";
-    let (mut st, uri) = one_file(src);
-    // The check sits behind a flag, so the file compiles again with it.
-    let options = EmitOptions {
-        fflags: alloy::fflags::FFlags(
-            [(
-                alloy::fflags::STRING_UNION_MATCH.name.to_string(),
-                alloy::fflags::FlagValue::Bool(true),
-            )]
-            .into(),
-        ),
-        ..EmitOptions::default()
-    };
-    st.docs.insert(
-        uri.to_string(),
-        Doc::new(
-            src.to_string(),
-            1,
-            &options,
-            &alloy::luaux::Config::default(),
-            None,
-        ),
-    );
+    let (st, uri) = one_file(src);
     let actions = st.compiler_actions(uri, whole);
     assert_eq!(title(&actions), "Add the missing arms");
     assert_eq!(
@@ -2068,4 +2047,33 @@ fn a_field_typo_has_a_quick_fix() {
             "newText": "level",
         }])
     );
+}
+#[test]
+pub(crate) fn a_lambda_body_over_lines_draws_no_layout_lint() {
+    // The emit writes `function(a, b) return print(` on line 2, so the
+    // checker measures `a` against that `return`. A badly indented
+    // statement the source wrote still reports.
+    let src = "local function on(f: (number, number) -> ()) end\non(\n  |a: number, b: number| print(\n    a,\n    b\n  )\n)\nlocal x = 1 +\n2\nprint(x)\n";
+    let doc = Doc::new(
+        src.to_string(),
+        1,
+        &EmitOptions::default(),
+        &alloy::luaux::Config::default(),
+        None,
+    );
+    let config = alloy::config::LintConfig::default();
+    let layout = "MultiLineStatement: Statement spans multiple lines; use indentation to silence";
+
+    assert!(doc.output.is_some());
+    let at = |line: u32, start: u32, end: u32| {
+        json!({
+            "range": { "start": { "line": line, "character": start }, "end": { "line": line, "character": end } },
+            "severity": 2,
+            "message": layout,
+        })
+    };
+
+    // The spots luau-lsp 1.70.1 reports on the check artifact.
+    assert!(!keep_diagnostic(&at(3, 4, 5), &doc, None, &config));
+    assert!(keep_diagnostic(&at(8, 0, 1), &doc, None, &config));
 }

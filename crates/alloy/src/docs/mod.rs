@@ -457,10 +457,10 @@ mod tests {
         let mut names: Vec<&str> = Vec::new();
 
         // The members of the type: `read name: (...) -> ...`.
-        let at = crate::RUNTIME
+        let at = crate::runtime::SOURCE
             .find("export type Future<T, R... = ()> = {")
             .expect("Future type");
-        let body = &crate::RUNTIME[at..];
+        let body = &crate::runtime::SOURCE[at..];
         let end = body.find("\n}").expect("end of the type");
 
         for line in body[..end].lines() {
@@ -473,7 +473,7 @@ mod tests {
         }
 
         // The statics: `function Future.name<T>(...)`.
-        for line in crate::RUNTIME.lines() {
+        for line in crate::runtime::SOURCE.lines() {
             if let Some(rest) = line.strip_prefix("function Future.")
                 && let Some(name) = rest.split(['<', '(']).next()
                 && !name.starts_with("__")
@@ -562,16 +562,8 @@ mod tests {
     /// compile does not either, and an example imports what it reads.
     #[test]
     fn every_member_example_compiles() {
-        // An example of a function that is not final compiles with the
-        // flag of the std additions on, as its text tells the reader.
         let options = crate::EmitOptions {
             std_globals: crate::std_names::Globals::None,
-            fflags: crate::fflags::FFlags(
-                crate::fflags::FLAGS
-                    .iter()
-                    .map(|f| (f.name.to_string(), crate::fflags::FlagValue::Bool(true)))
-                    .collect(),
-            ),
             ..crate::EmitOptions::default()
         };
 

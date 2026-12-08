@@ -2,7 +2,7 @@
 -- a `match` over its enum reads the variant with no prefix.
 local __alloy = require("@alloy") local Shapes = {}
     local Shapes_Circle = {} Shapes_Circle.__index = Shapes_Circle type Shapes_Circle = typeof(setmetatable(({} :: any) :: {
-r: number,
+        r: number,
  }, Shapes_Circle)) setmetatable(Shapes_Circle, { __call = function(_, f: { r: number }): Shapes_Circle  return ((setmetatable(f, Shapes_Circle) :: any) :: Shapes_Circle) end }) function Shapes_Circle.new(f: { r: number }): Shapes_Circle return Shapes_Circle(f) end Shapes_Circle.__tostring = function(s) return __alloy.show_struct("Shapes.Circle", s, { "r" }) end Shapes.Circle = Shapes_Circle
     do
         function Shapes_Circle.area(self: Shapes_Circle): number

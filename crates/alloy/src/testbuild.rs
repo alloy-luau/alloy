@@ -761,12 +761,24 @@ fn write_modules(
     // module does, so it takes the doubles too. Without them `replied`
     // indexed a nil `Instance`, and a timed `destroy` a nil `game`
     // (LANG_BUGS 105).
-    let runtime_text = match config.test.shim {
-        true => with_shim(crate::RUNTIME, "./shim"),
+    // The main module loads the doubles before it requires a module.
+    // `@self` names its folder under lest and under Luau alike.
+    let main = crate::runtime::main_file(&dir);
 
-        false => crate::RUNTIME.to_string(),
-    };
-    std::fs::write(dir.join("alloy.luau"), runtime_text)?;
+    for (path, text) in crate::runtime::files(&dir) {
+        let text = match config.test.shim && path == main {
+            true => with_shim(text, "@self/../shim"),
+
+            false => text.to_string(),
+        };
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        std::fs::write(&path, text)?;
+    }
+
     std::fs::write(dir.join("shim.luau"), crate::SHIM)?;
     let exclude = crate::build::globs(&config.build.exclude)?;
     let written = crate::build::written_dirs(root, config);

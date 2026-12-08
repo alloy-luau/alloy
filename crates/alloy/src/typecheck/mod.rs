@@ -511,7 +511,7 @@ pub fn analyze(
 
     let out = mirror.join(&config.build.out);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    std::fs::write(out.join("alloy.luau"), crate::RUNTIME).map_err(|e| e.to_string())?;
+    crate::runtime::write(&out).map_err(|e| e.to_string())?;
 
     let mut sources: Vec<PathBuf> = Vec::new();
     let mut definitions: Vec<PathBuf> = Vec::new();

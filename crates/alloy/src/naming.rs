@@ -427,6 +427,8 @@ struct Walk<'a> {
     const_locals: HashSet<u32>,
     /// The declarations of those locals, by index into `decls`.
     promoted: Vec<usize>,
+    /// The statements of each block the walk met, for `class_tables`.
+    blocks: Vec<&'a [Stmt]>,
 }
 
 impl<'a> Walk<'a> {
@@ -495,6 +497,8 @@ impl<'a> Walk<'a> {
     }
 
     fn block(&mut self, stmts: &'a [Stmt], end: usize, top: bool, ns: bool) {
+        self.blocks.push(stmts);
+
         for s in stmts {
             self.stmt(s, end, top, ns);
         }
@@ -1389,6 +1393,7 @@ fn walked<'a>(src: &'a str, toks: &'a [Tok], block: &'a Block) -> Walk<'a> {
         exported: Vec::new(),
         const_locals: HashSet::new(),
         promoted: Vec::new(),
+        blocks: Vec::new(),
     };
     w.block(&block.stmts, toks.len(), true, false);
 
@@ -1432,6 +1437,7 @@ pub(crate) fn lints(
             false => HashSet::new(),
         },
         promoted: Vec::new(),
+        blocks: Vec::new(),
     };
 
     for t in &chunk.type_names {
@@ -1458,7 +1464,7 @@ pub(crate) fn lints(
     // In an `.alx` file a function that returns markup, or that a tag
     // names, is a component and takes the component styles.
     let mut components = HashSet::new();
-    let classes = class_tables(src, toks, &chunk.block.stmts);
+    let classes = class_tables(src, toks, &w.blocks);
 
     if !markup.regions.is_empty() {
         markup_returns(src, toks, &chunk.block, markup, &mut components);
@@ -1548,20 +1554,28 @@ pub(crate) fn lints(
     out
 }
 
-/// The name token of each top-level local that holds a class or a
-/// module table: the file writes `X.__index = X` or a function on it,
-/// `function X.f()` or `function X:m()`. Such a name reads as a type or
-/// a module, `Timer.new()`, so it takes the struct style. A plain data
-/// table stays a variable.
+/// The name token of each local that holds a class or a module table:
+/// the file writes `X.__index = X` or a function on it, `function X.f()`
+/// or `function X:m()`. Such a name reads as a type or a module,
+/// `Timer.new()`, so it takes the struct style. A plain data table stays
+/// a variable.
 ///
 /// `X.f = function` also writes a callback into a data table, so it
 /// counts only on a local that starts as `{}`.
-fn class_tables(src: &str, toks: &[Tok], stmts: &[Stmt]) -> HashSet<usize> {
+///
+/// `blocks` holds every block of the file. A module table in a function
+/// or a `do` block, or a function written on it from a nested block, is
+/// one too. Without this, `alloy fmt` renamed such a table.
+///
+/// ponytail: the match is by name, not by scope. Two locals of one name
+/// in two scopes share the answer.
+fn class_tables(src: &str, toks: &[Tok], blocks: &[&[Stmt]]) -> HashSet<usize> {
     let text = |span: TokSpan| span.text(src, toks);
     let mut owners: HashSet<&str> = HashSet::new();
     let mut filled: HashSet<&str> = HashSet::new();
+    let stmts = || blocks.iter().flat_map(|b| b.iter());
 
-    for stmt in stmts {
+    for stmt in stmts() {
         match stmt.under_default() {
             Stmt::Assign(a) => {
                 if let ([Expr::Index { object, key, .. }], [value]) =
@@ -1590,8 +1604,7 @@ fn class_tables(src: &str, toks: &[Tok], stmts: &[Stmt]) -> HashSet<usize> {
         }
     }
 
-    stmts
-        .iter()
+    stmts()
         .filter_map(|stmt| match stmt.under_default() {
             Stmt::Local(l) if l.names.len() == 1 && l.names[0].destructure.is_none() => {
                 let name = l.names[0].name;
@@ -2067,6 +2080,19 @@ mod tests {
         assert_eq!(out.matches("PlayerState").count(), 6, "{out}");
         assert!(!out.contains("player_state"), "{out}");
         assert!(crate::compile(&out).unwrap().diagnostics.is_empty());
+    }
+
+    /// `alloy fmt` renamed `local M = {}` to `m` when the table or its
+    /// `function M.go()` sat in a nested block. The class table rule
+    /// read only the file level.
+    #[test]
+    fn a_module_table_in_a_nested_block_keeps_its_name() {
+        let nested = "local function make()\n    local Helpers = {}\n    function Helpers.go() end\n    return Helpers\nend\nreturn make()\n";
+        assert_eq!(fixed(nested), nested);
+        let in_do = "do\n    local M = {}\n    function M.go() end\n    print(M)\nend\n";
+        assert_eq!(fixed(in_do), in_do);
+        let filled_later = "local Helpers = {}\nif true then\n    function Helpers.go() end\nend\nreturn Helpers\n";
+        assert_eq!(fixed(filled_later), filled_later);
     }
 
     /// `alloy fmt` renamed `local Timer = {}` with `Timer.__index =

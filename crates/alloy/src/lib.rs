@@ -33,6 +33,7 @@ pub mod roblox_classes;
 pub mod roblox_props;
 pub mod roblox_services;
 pub mod rojo;
+pub mod runtime;
 pub mod schema;
 /// The fold that turns the checker's printed types back into the names
 /// the source wrote. The CLI and the language server both read it, so
@@ -100,6 +101,12 @@ pub struct Output {
     /// the local that holds the value it passes on. The language server
     /// hovers the operator as that local.
     pub pipe_ops: Vec<(u32, String)>,
+    /// The bytes where luau-lsp's `MultiLineStatement` measures a
+    /// `return` that the emit writes after other text on its line, as in
+    /// a lambda. Each one starts a value on a later line than that
+    /// `return`. The source has no statement there, so the lint
+    /// measures the emit.
+    pub emit_layout: Vec<u32>,
 }
 
 /// One `import ... from "path"` of a file, or one data path with the
@@ -149,10 +156,6 @@ impl CompileError {
 pub fn compile(src: &str) -> Result<Output, CompileError> {
     compile_with(src, &EmitOptions::default())
 }
-
-/// The runtime module, shipped with the compiler. The build writes it to
-/// the output root so the emitted `require` resolves.
-pub const RUNTIME: &str = include_str!("../std/alloy.luau");
 
 /// The engine doubles `alloy test` loads before a spec; see
 /// `std/shim.luau`.
@@ -495,6 +498,7 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         parsed_clean,
         contract_gaps: rendered.contract_gaps,
         pipe_ops: rendered.pipe_ops,
+        emit_layout: rendered.emit_layout,
     })
 }
 
@@ -894,6 +898,11 @@ mod tests {
         // holds for `f(a<b, c>(a))`, two values to Luau.
         let single = "local function id<T>(x: T): T return x end\nlocal v = id<number>(5)\nlocal a, b, c = 1, 2, 3\nprint(v, id(a<b, c>(a)))\n";
         assert!(messages(single).is_empty(), "{:?}", messages(single));
+
+        // A comparison after the call is no chained comparison either.
+        let after = "local function id<T>(x: T): T return x end\nprint(id<number>(5) < 10, id<number>(5) >= 1)\n";
+        assert!(messages(after).is_empty(), "{:?}", messages(after));
+
         let out = compile(single).unwrap();
         let hits: Vec<(&str, &str)> = out
             .lints
@@ -1604,7 +1613,7 @@ mod tests {
             out.check
         );
         assert!(
-            out.check.contains("type Counter = typeof(setmetatable(({} :: any) :: {\nread name: string,\n\n }, Counter)) type Counter__all = Counter & { count: number } & typeof(Counter__private)"),
+            out.check.contains("type Counter = typeof(setmetatable(({} :: any) :: {\n    read name: string,\n\n }, Counter)) type Counter__all = Counter & { count: number } & typeof(Counter__private)"),
             "{}",
             out.check
         );

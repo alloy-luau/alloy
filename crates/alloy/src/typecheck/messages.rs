@@ -588,6 +588,7 @@ const REMOTE_VERBS: &[&str] = &[
     "once",
     "off",
     "wait",
+    "collect",
     "on_ratelimited",
 ];
 

@@ -521,8 +521,9 @@ fn an_init_module_requires_the_runtime_from_the_folder_above_it() {
             false => folder,
         };
 
+        // The runtime is a folder, and its `init.luau` is the module.
         assert!(
-            folder.join(spec).with_extension("luau").is_file(),
+            folder.join(spec).join("init.luau").is_file(),
             "{out}: {spec} names no runtime"
         );
     }
@@ -1470,11 +1471,10 @@ fn a_module_with_no_exports_returns_nil() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `alloy test` reads the flags of the project, as `alloy build` does.
-/// It passed none, so a spec run refused each flagged feature in any
-/// source of a project whose build took it.
+/// 0.2.0 made each experimental feature final. A project that still
+/// names an old flag loads, gets a warning, and runs its specs.
 #[test]
-fn a_spec_run_reads_the_flags_of_the_project() {
+fn an_old_experimental_flag_warns_and_does_not_fail() {
     let dir = temp_project("test-flags");
     fs::write(
         dir.join("alloy.toml"),
@@ -1488,6 +1488,12 @@ fn a_spec_run_reads_the_flags_of_the_project() {
     .unwrap();
 
     let config = Config::load(&dir.join("alloy.toml")).unwrap();
+    assert_eq!(
+        config.deprecations(),
+        [
+            "`[fflags] AlloyExperimentalLambdaSyntax` names no flag of this version of Alloy: the name is wrong, or the feature is the default now. Remove the key"
+        ]
+    );
     let report = alloy::testbuild::run(&dir, &config, true).unwrap();
     let _ = fs::remove_dir_all(&dir);
 

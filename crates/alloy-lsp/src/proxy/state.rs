@@ -116,6 +116,10 @@ pub(crate) struct State {
     pub(crate) aliases: std::cell::RefCell<HashMap<PathBuf, Vec<(String, PathBuf)>>>,
     /// The roots whose `.luaurc` the mirror already holds.
     pub(crate) luau_configs: std::cell::RefCell<HashSet<PathBuf>>,
+    /// The tree of each project root. A load reads the Luau
+    /// configuration and the project file, about 60 ms on whrp, and
+    /// every compile asks for it.
+    pub(crate) trees: std::cell::RefCell<HashMap<PathBuf, Arc<alloy::project::Tree>>>,
     /// The last load of each open `.config.aly`: the source it ran, and
     /// the lint names it gives that name no lint, or its failure. A
     /// publish runs often, and the load runs the file.
@@ -175,6 +179,7 @@ impl State {
         self.configs.borrow_mut().clear();
         self.aliases.borrow_mut().clear();
         self.luau_configs.borrow_mut().clear();
+        self.trees.borrow_mut().clear();
         self.project.borrow_mut().take();
         self.project_shapes.borrow_mut().take();
         self.type_cuts.borrow_mut().take();
@@ -287,31 +292,35 @@ impl State {
     /// a shape print alike, and a fold names one the file declares or
     /// imports. A struct of a file the document does not import is no
     /// answer for it. With no document, the whole workspace.
+    ///
+    /// Each list keeps the first copy of an entry. Every document lists
+    /// what it imports, so on whrp 656 interfaces held 67 distinct ones,
+    /// and the fold walks the list for each table it prints.
     pub(crate) fn known_shapes_at(&self, uri: Option<&str>) -> alloy::shapes::Known {
         let here = uri.and_then(|u| self.docs.get(u));
         let rest = self.docs.iter().filter(|(u, _)| Some(u.as_str()) != uri);
 
         alloy::shapes::Known {
-            shapes: here
-                .into_iter()
-                .chain(rest.clone().map(|(_, d)| d).filter(|_| here.is_none()))
-                .flat_map(|d| d.shapes.iter().chain(&d.import_shapes).cloned())
-                .collect(),
-            interfaces: here
-                .into_iter()
-                .chain(rest.clone().map(|(_, d)| d))
-                .flat_map(|d| d.interfaces.iter().chain(&d.import_interfaces).cloned())
-                .collect(),
-            namespaces: here
-                .into_iter()
-                .chain(rest.clone().map(|(_, d)| d))
-                .flat_map(|d| d.namespaces.iter().cloned())
-                .collect(),
-            tables: here
-                .into_iter()
-                .chain(rest.map(|(_, d)| d))
-                .flat_map(|d| d.tables.iter().cloned())
-                .collect(),
+            shapes: first_of_each(
+                here.into_iter()
+                    .chain(rest.clone().map(|(_, d)| d).filter(|_| here.is_none()))
+                    .flat_map(|d| d.shapes.iter().chain(&d.import_shapes)),
+            ),
+            interfaces: first_of_each(
+                here.into_iter()
+                    .chain(rest.clone().map(|(_, d)| d))
+                    .flat_map(|d| d.interfaces.iter().chain(&d.import_interfaces)),
+            ),
+            namespaces: first_of_each_hashed(
+                here.into_iter()
+                    .chain(rest.clone().map(|(_, d)| d))
+                    .flat_map(|d| d.namespaces.iter()),
+            ),
+            tables: first_of_each_hashed(
+                here.into_iter()
+                    .chain(rest.map(|(_, d)| d))
+                    .flat_map(|d| d.tables.iter()),
+            ),
             // A package reads under the name each file imports it by, so
             // only the document's own list holds the right names.
             aliases: here.map(|d| d.import_aliases.clone()).unwrap_or_default(),
@@ -332,10 +341,24 @@ impl State {
             let path = path?;
             let project = self.config_at(path.parent()?)?;
             let root = project.0.parent()?;
-            let tree = alloy::project::Tree::load(root, &project.1);
+            let tree = self.tree_at(root, &project.1);
 
             alloy::project::place_side(&tree, path.strip_prefix(root).ok()?)
         })
+    }
+
+    /// The tree of a project root, read once until `forget_disk`.
+    pub(crate) fn tree_at(&self, root: &Path, config: &Config) -> Arc<alloy::project::Tree> {
+        if let Some(tree) = self.trees.borrow().get(root) {
+            return Arc::clone(tree);
+        }
+
+        let tree = Arc::new(alloy::project::Tree::load(root, config));
+        self.trees
+            .borrow_mut()
+            .insert(root.to_path_buf(), Arc::clone(&tree));
+
+        tree
     }
 
     /// Writes the mirror's Luau configuration for a project root once.
@@ -797,4 +820,30 @@ fn plain_docs(text: &str) -> String {
     }
 
     out.trim().to_string()
+}
+
+/// The items in order, each one once.
+// ponytail: a linear scan per item; the lists are a few hundred long.
+// Hash the items if a project reaches thousands of distinct shapes.
+pub(crate) fn first_of_each<'a, T: PartialEq + Clone + 'a>(
+    items: impl Iterator<Item = &'a T>,
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+
+    for item in items {
+        if !out.contains(item) {
+            out.push(item.clone());
+        }
+    }
+
+    out
+}
+
+/// `first_of_each` for items that hash.
+pub(crate) fn first_of_each_hashed<'a, T: std::hash::Hash + Eq + Clone + 'a>(
+    items: impl Iterator<Item = &'a T>,
+) -> Vec<T> {
+    let mut seen = HashSet::new();
+
+    items.filter(|i| seen.insert(*i)).cloned().collect()
 }

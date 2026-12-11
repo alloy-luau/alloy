@@ -81,6 +81,16 @@ pub const CONDITIONAL_CONTRACTS_ANALYSIS: Flag = Flag {
     doc: "What the editor says about a contract condition. The hover of an attribute at a use lists the clauses that hold for the arguments of that use. With this flag off, the hover lists each clause with its `where`. It reads `AlloyExperimentalConditionalContractsSyntax`, and does nothing without it.",
 };
 
+pub const STATIC_MEMBERS_SYNTAX: Flag = Flag {
+    name: "AlloyExperimentalStaticMembersSyntax",
+    doc: "Members of a type, marked `static`. A struct body takes `static made: number = 0` and `static const MAX = 1000`, read as `Wallet.made` and `Wallet.MAX`. An `impl` takes `static function`, called as `Wallet.create()`. A function in an `impl` with no `self` and no `static` is an error, and `alloy flux --fix` writes the word. `function new` needs no word. The RFC is `syntax-static-members` in alloy-luau/rfcs.",
+};
+
+pub const STATIC_MEMBERS_ANALYSIS: Flag = Flag {
+    name: "AlloyExperimentalStaticMembersAnalysis",
+    doc: "The types of a `static` field and what the editor says about a static. The checker reads the declared type of the field and reports a value that does not fit it. The editor keeps the statics of a type apart from the members of a value in a completion list, and a hover shows the word. With this flag off, a `static` field reads as `any`. It reads `AlloyExperimentalStaticMembersSyntax`, and does nothing without it.",
+};
+
 /// Every flag this version of the compiler reads.
 pub const FLAGS: &[&Flag] = &[
     &NATIVE_IF_LOCAL,
@@ -90,6 +100,8 @@ pub const FLAGS: &[&Flag] = &[
     &TABLE_SHUFFLE,
     &CONDITIONAL_CONTRACTS_SYNTAX,
     &CONDITIONAL_CONTRACTS_ANALYSIS,
+    &STATIC_MEMBERS_SYNTAX,
+    &STATIC_MEMBERS_ANALYSIS,
 ];
 
 /// The value of one flag. An Alloy flag is `true` or `false`; a Luau

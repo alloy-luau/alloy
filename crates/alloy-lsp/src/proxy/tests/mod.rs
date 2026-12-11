@@ -10,4 +10,5 @@ mod navigation;
 mod parallel;
 mod services;
 mod speed;
+mod statics;
 mod std_imports;

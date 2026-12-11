@@ -58,6 +58,7 @@ pub fn is_contextual(word: &str) -> bool {
             | "namespace"
             | "private"
             | "public"
+            | "static"
             | "case"
             | "default"
             | "with"
@@ -143,7 +144,11 @@ pub fn keyword_at(src: &str, toks: &[Tok], i: usize) -> bool {
         // `async function f()` and `async do ... end`. Nothing else takes
         // the word, so `local async = true` keeps its name.
         "async" => {
-            matches!(text(src, toks, i + 1), "function" | "do") && !newline_after(src, toks, i)
+            !newline_after(src, toks, i)
+                && (matches!(text(src, toks, i + 1), "function" | "do")
+                    // `async static function f()` in an `impl`.
+                    || (text(src, toks, i + 1) == "static"
+                        && text(src, toks, i + 2) == "function"))
         }
 
         // `await f()`. `await(p)` and `await = 1` are the name.
@@ -220,6 +225,15 @@ pub fn keyword_at(src: &str, toks: &[Tok], i: usize) -> bool {
         "private" | "public" => {
             !newline_after(src, toks, i)
                 && (name_at(src, toks, i + 1) || text(src, toks, i + 1) == "function")
+        }
+
+        // `static made: number`, `static const MAX`, `static function
+        // f()`, and `async static function f()`. `local static = 1` and
+        // `static.x` are the name.
+        "static" => {
+            !newline_after(src, toks, i)
+                && (name_at(src, toks, i + 1)
+                    || matches!(text(src, toks, i + 1), "function" | "const" | "async"))
         }
 
         "import" => import_follows(src, toks, i),

@@ -1347,8 +1347,7 @@ pub(crate) fn impl_method_head<'a>(doc: &'a Doc, owner: &str, name: &str) -> Opt
                 continue;
             }
 
-            let head = text.strip_prefix("private ").unwrap_or(text);
-            let Some(rest) = head.strip_prefix("function ") else {
+            let Some(rest) = context::method_rest(text) else {
                 continue;
             };
 
@@ -2117,13 +2116,10 @@ pub(crate) fn member_doc(doc: &Doc, owner: &str, member: &str) -> Option<String>
             }
 
             let names_it = field_key(text) == Some(member)
-                || text
-                    .trim_start_matches("private ")
-                    .trim_start_matches("public ")
-                    .strip_prefix("function ")
-                    .is_some_and(|rest| {
-                        rest.starts_with(member) && rest[member.len()..].starts_with(['(', '<'])
-                    });
+                || super::fields::static_key(text) == Some(member)
+                || context::method_rest(text).is_some_and(|rest| {
+                    rest.starts_with(member) && rest[member.len()..].starts_with(['(', '<'])
+                });
 
             if names_it && let Some(text) = alloy::declarations::doc_before(src, line_start) {
                 return Some(text);
@@ -2271,6 +2267,50 @@ pub(crate) fn method_member_hover(value: &str, st: &State, doc: &Doc) -> Option<
     let text = tail.strip_prefix("----------").unwrap_or(tail);
 
     Some(member_hover(&owner, &member, Some(text)))
+}
+
+/*
+A function of a type the child prints, `function Wallet.new(coins:
+number): Wallet`, with the word that says it takes no receiver: `static
+function Wallet.new(coins: number): Wallet`. The doc comment goes under
+a rule.
+
+The owner has to be a type with an `impl` in reach that writes the
+function with no `self`. A method keeps the member shape.
+*/
+pub(crate) fn static_function_hover(value: &str, st: &State, doc: &Doc) -> Option<String> {
+    let (block, tail) = value.split_once("\n```")?;
+    let body = block.split_once('\n')?.1;
+
+    if body.contains('\n') {
+        return None;
+    }
+
+    let head = body.strip_prefix("function ")?;
+    let open = head.find(['(', '<'])?;
+    let (owner, name) = head[..open].rsplit_once('.')?;
+    let target = owner.rsplit('.').next().unwrap_or(owner);
+    let is_static = std::iter::once(doc.source.as_str())
+        .chain(doc.import_sources.iter().map(String::as_str))
+        .chain(st.docs.values().map(|d| d.source.as_str()))
+        .flat_map(|src| crate::proxy::completion::impl_methods(src, target, true))
+        .any(|(label, _, takes_self)| label == name && !takes_self);
+
+    if !is_static {
+        return None;
+    }
+
+    let mut out = format!("```alloy\nstatic {body}\n```");
+    // The child writes a doc comment under a rule of its own.
+    let tail = tail.trim_start();
+    let text = tail.strip_prefix("----------").unwrap_or(tail).trim();
+
+    if !text.is_empty() {
+        out.push_str("\n\n---\n\n");
+        out.push_str(text);
+    }
+
+    Some(out)
 }
 
 /*
@@ -2749,8 +2789,8 @@ fn declared_parameter_list(text: &str) -> Option<(String, bool, bool)> {
     // The keywords that may stand in front of `function`, in any order
     // a grammar allows. `remote` is not one: every member of a remote
     // surface really does take anything.
-    const AHEAD: [&str; 7] = [
-        "export ", "global ", "local ", "public ", "private ", "async ", "default ",
+    const AHEAD: [&str; 8] = [
+        "export ", "global ", "local ", "public ", "private ", "async ", "static ", "default ",
     ];
     let mut head = text;
     let mut is_default = false;

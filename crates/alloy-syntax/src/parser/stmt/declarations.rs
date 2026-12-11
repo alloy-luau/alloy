@@ -350,6 +350,7 @@ impl<'a> Parser<'a> {
             attrs: Vec::new(),
             exported: false,
             visibility: None,
+            is_static: None,
             path,
             is_method,
             body,
@@ -499,7 +500,7 @@ impl<'a> Parser<'a> {
                     unreachable!("function_stmt parses a function");
                 };
 
-                members.push(ClassMember::Method(f));
+                members.push(ClassMember::Method(Box::new(f)));
 
                 continue;
             }

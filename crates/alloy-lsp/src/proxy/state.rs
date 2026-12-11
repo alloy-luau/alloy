@@ -917,6 +917,8 @@ impl State {
             }
         };
 
+        options.dependency = alloy::build::in_package_store(&path);
+
         // Luau reads `x/init.luau` as the module `x`, so a relative
         // require in it names a file beside `x`. The shadow of an
         // `init.aly` sits at the same place in the mirror, so the mirror
@@ -932,6 +934,7 @@ impl State {
         let project = self.project_impls();
         options.foreign_impls = project.methods.clone();
         options.foreign_privates = project.privates.clone();
+        options.foreign_static_consts = project.static_consts.clone();
         options.shapes = self.project_shapes().to_vec();
         options.type_cuts = self
             .project_type_cuts()

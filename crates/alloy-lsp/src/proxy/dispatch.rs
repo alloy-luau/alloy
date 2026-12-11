@@ -2239,10 +2239,15 @@ impl Server {
                             }
 
                             // A method of a type reads under its owner,
-                            // the way a field does.
+                            // the way a field does. A function of the
+                            // type says that it is a static.
                             if !says_nothing
                                 && member.is_none()
-                                && let Some(shaped) = method_member_hover(&text, &st, doc)
+                                && let Some(shaped) = st
+                                    .flag_on(uri, &alloy::fflags::STATIC_MEMBERS_ANALYSIS)
+                                    .then(|| static_function_hover(&text, &st, doc))
+                                    .flatten()
+                                    .or_else(|| method_member_hover(&text, &st, doc))
                             {
                                 text = shaped;
                             }
@@ -3041,6 +3046,7 @@ impl Server {
                         // the methods, so the child offers it after a
                         // `self.` where no `self` can call it.
                         st.drop_impl_statics(uri, line, character, result);
+                        st.split_statics(uri, line, character, result);
                         // After the merge: the child's rows and the
                         // proxy's own read alike, so one pass marks
                         // every deprecated row and hides what the

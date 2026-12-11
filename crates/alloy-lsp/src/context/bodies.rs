@@ -492,6 +492,23 @@ pub(crate) fn attribute_target(
     }
 }
 
+/// The name and the signature a member line of an `impl` writes after
+/// `function`. The visibility stands in front of the word, and so does
+/// `static` or `async static`.
+pub fn method_rest(line: &str) -> Option<&str> {
+    let head = line.trim_start();
+    let head = head
+        .strip_prefix("private ")
+        .or_else(|| head.strip_prefix("public "))
+        .unwrap_or(head);
+    let head = head
+        .strip_prefix("async static ")
+        .or_else(|| head.strip_prefix("static "))
+        .unwrap_or(head);
+
+    head.strip_prefix("function ")
+}
+
 /// The type the `impl` block around the caret is for: the `X` of
 /// `impl X` and of `impl Trait for X`. The first line at the margin
 /// above the caret decides.

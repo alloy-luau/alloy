@@ -33,6 +33,11 @@ impl Server {
             .or_else(|| foreign_method_hover(doc, start, end))
             .or_else(|| type_parameter_hover(doc, start, end))
             .or_else(|| used_field_hover(&st, doc, start, end))
+            .or_else(|| {
+                st.flag_on(uri, &alloy::fflags::STATIC_MEMBERS_ANALYSIS)
+                    .then(|| static_member_hover(&st, doc, start, end))
+                    .flatten()
+            })
         {
             let (sl, sc) = position_of(&doc.source, start);
             let (el, ec) = position_of(&doc.source, end);
@@ -162,6 +167,117 @@ pub(crate) fn field_key(line: &str) -> Option<&str> {
     (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(name)
 }
 
+/// The static a struct body's line declares: `private static const MAX:
+/// number = 1` gives `MAX`. `None` when the line declares no static.
+pub(crate) fn static_key(line: &str) -> Option<&str> {
+    let mut text = line.trim();
+
+    for word in ["public ", "private "] {
+        text = text.strip_prefix(word).unwrap_or(text);
+    }
+
+    let text = text.strip_prefix("static ")?.trim_start();
+    let text = text.strip_prefix("const ").map_or(text, str::trim_start);
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(text.len());
+
+    (end > 0).then(|| &text[..end])
+}
+
+/// The statics of a struct, each as the line the hover of the struct
+/// writes for it: this file's own declaration, an imported one, or one
+/// of the workspace. A namespace member answers by its last name too.
+pub(crate) fn struct_statics<'a>(st: &'a State, doc: &'a Doc, owner: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+
+    for d in doc
+        .decls
+        .iter()
+        .chain(doc.import_decls.iter())
+        .chain(st.docs.values().flat_map(|d| d.decls.iter()))
+        .filter(|d| d.name == owner || d.name.rsplit('.').next() == Some(owner))
+        .filter(|d| d.hover.contains("struct "))
+    {
+        for line in d.hover.lines().map(str::trim) {
+            if let Some(key) = static_key(line)
+                && !out.iter().any(|l| static_key(l) == Some(key))
+            {
+                out.push(line);
+            }
+        }
+    }
+
+    out
+}
+
+/// The hover of a static: the line its struct writes, and the struct
+/// that holds it. A constant shows its value, and a plain static shows
+/// its type alone, because its value changes.
+pub(crate) fn static_hover(line: &str, owner: &str, doc: Option<&str>) -> String {
+    let line = line.trim().trim_start_matches("public ");
+    let shown = match line.contains("static const ") {
+        true => line,
+
+        false => line.split_once(" = ").map_or(line, |(head, _)| head),
+    };
+    let mut out = format!("```alloy\n{shown}\n```\nA static of `struct {owner}`.");
+
+    if let Some(text) = doc.map(str::trim).filter(|t| !t.is_empty()) {
+        out.push_str("\n\n---\n\n");
+        out.push_str(text);
+    }
+
+    out
+}
+
+/// A static where its struct declares it, `static made: number = 0`,
+/// and where code reads it, `Wallet.made`. The child answers with the
+/// type alone; the declaration says that the type holds the value.
+pub(crate) fn static_member_hover(
+    st: &State,
+    doc: &Doc,
+    start: usize,
+    end: usize,
+) -> Option<String> {
+    let word = &doc.source[start..end];
+    let line_start = doc.source[..start].rfind('\n').map_or(0, |i| i + 1);
+    let lead = doc.source[line_start..start].trim();
+    let declares = lead.split_whitespace().any(|w| w == "static")
+        && lead
+            .split_whitespace()
+            .all(|w| matches!(w, "private" | "public" | "static" | "const"));
+
+    let owner = match declares {
+        // The nearest struct above, still open.
+        true => doc
+            .decls
+            .iter()
+            .filter(|d| d.offset < start && declared_field_owner(d) == Some("struct"))
+            .max_by_key(|d| (d.offset, d.name.contains('.')))
+            .filter(|d| !doc.source[d.offset..start].lines().any(|l| l == "end"))?
+            .name
+            .clone(),
+
+        // `Wallet.made`, `M.Wallet.made`: the last name of the path.
+        false => {
+            let head = doc.source[..start].strip_suffix('.')?;
+            let (rs, re) = keywords::word_range(&doc.source, head.len().checked_sub(1)?);
+
+            doc.source[rs..re].to_string()
+        }
+    };
+    let line = struct_statics(st, doc, &owner)
+        .into_iter()
+        .find(|l| static_key(l) == Some(word))?;
+
+    Some(static_hover(
+        line,
+        &owner,
+        member_doc(doc, &owner, word).as_deref(),
+    ))
+}
+
 /// A parameter of a `remote` declaration. The emit writes the name as a
 /// string key of the wire table, and the child answers with its length.
 pub(crate) fn remote_parameter_hover(doc: &Doc, start: usize, end: usize) -> Option<String> {
@@ -200,9 +316,10 @@ pub(crate) fn foreign_method_hover(doc: &Doc, start: usize, end: usize) -> Optio
     let word = &doc.source[start..end];
     let line_start = doc.source[..start].rfind('\n').map_or(0, |i| i + 1);
     let lead = doc.source[line_start..start].trim();
-    let lead = lead.strip_prefix("private ").unwrap_or(lead);
 
-    if lead != "function" || !doc.source[end..].starts_with(['(', '<']) {
+    if context::method_rest(&format!("{lead} ")) != Some("")
+        || !doc.source[end..].starts_with(['(', '<'])
+    {
         return None;
     }
 

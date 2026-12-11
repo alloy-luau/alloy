@@ -11,12 +11,14 @@ pub(crate) use declarations::{
     binds_a_value, case_arm_of_binding, case_binding_span, case_binding_text, formatted_hover,
     import_alias_source, let_else_binding, split_top,
 };
+#[cfg(test)]
+pub(crate) use fields::static_member_hover;
 pub(crate) use fields::{
     declared_field_hover, declared_field_owner, declared_parameter_hover,
     declared_type_parameters_of, enclosing_brace, field_key, foreign_method_hover,
     function_name_of, literal_key, literal_key_path, member_hover, name_solver_local,
     name_solver_struct, owner_line, receiver_type, record_entry, remote_parameter_hover,
-    used_field_hover, used_field_owner,
+    static_key, struct_statics, used_field_hover, used_field_owner,
 };
 pub(crate) use members::{attach_std_member_docs, std_member_hover, std_receiver};
 #[cfg(test)]
@@ -35,7 +37,7 @@ pub(crate) use restyle::{
     name_method_doc, name_method_receiver, name_self_receiver, name_solver_variable,
     name_trait_method, names_a_key, narrowed_field, prefer_constructed_struct, prefer_origin_alias,
     restates_itself, restore_struct_arguments, restyle_hover, restyle_signatures, source_type,
-    std_generic, type_bounds, unlocal_parameter, with_return_arrows,
+    static_function_hover, std_generic, type_bounds, unlocal_parameter, with_return_arrows,
 };
 
 use super::completion::{lands_on_member, member_position, sep_of};

@@ -509,6 +509,9 @@ fn run_inner(
     let base_options = EmitOptions {
         wait_timeout: emit.wait_timeout,
         fflags: config.fflags.clone(),
+        // A project on the stack under the first one builds because an
+        // import led into it.
+        dependency: deps.stack.len() > 1 || in_package_store(&absolute(root)),
         std_require: emit
             .std_require
             .clone()
@@ -684,6 +687,7 @@ fn run_inner(
     let project = crate::extensions::project_impls(&alloy_sources);
     base_options.foreign_impls = project.methods;
     base_options.foreign_privates = project.privates;
+    base_options.foreign_static_consts = project.static_consts;
 
     // A `.d.aly` declares a name with no module behind it, so a check
     // that asks whether a name exists reads the list.
@@ -840,6 +844,7 @@ fn run_inner(
         };
         let options = EmitOptions {
             file_name: rel.to_string_lossy().into_owned(),
+            dependency: base_options.dependency || in_package_store(rel),
             module_rel: build.out.join(&rel_out).to_string_lossy().into_owned(),
             mount_requires,
             type_cuts: type_cuts.get(path).cloned().unwrap_or_default(),
@@ -2408,6 +2413,18 @@ pub fn written_dirs(root: &Path, config: &Config) -> Vec<PathBuf> {
         normalize_path(&root.join(&config.build.out)),
         normalize_path(&root.join(&config.test.out)),
     ]
+}
+
+/// Whether a path is inside a folder a package manager fills: the store
+/// of Ember, pesde, or Wally. A source there belongs to a package the
+/// project depends on, and the next install puts the published text
+/// back. See `EmitOptions::dependency`.
+///
+/// A folder named `packages` is no store: a project of the author can
+/// live in one.
+pub fn in_package_store(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c.as_os_str().to_str(), Some(".ember" | ".pesde" | "_Index")))
 }
 
 /// A directory the source walks leave alone: a dot directory, a package

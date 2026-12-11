@@ -489,6 +489,32 @@ impl State {
                         },
                     ]),
                 ))
+            } else if d.message.contains(alloy::desugar::statics::NEEDS_STATIC)
+                && let Some(f) = alloy::desugar::statics::static_word_fixes(&doc.source)
+                    .into_iter()
+                    .find(|f| position_of(&doc.source, f.start as usize).0 == sl)
+            {
+                // The word goes in front of `function`, on the line of
+                // the name the report points at.
+                let (line, character) = position_of(&doc.source, f.start as usize);
+                let here = json!({ "line": line, "character": character });
+
+                Some((
+                    "Add `static`".to_string(),
+                    json!([{ "range": { "start": here, "end": here }, "newText": f.replacement }]),
+                ))
+            } else if let Some(path) = d
+                .message
+                .split_once("; write `")
+                .filter(|(head, _)| head.contains("` is a static of `"))
+                .and_then(|(_, path)| path.strip_suffix('`'))
+            {
+                // `self.made`: the report spans the read, and the type
+                // holds the static.
+                Some((
+                    format!("Rewrite as `{path}`"),
+                    json!([{ "range": at, "newText": path }]),
+                ))
             } else if let Some(found) = self.missing_arm_fix(doc, &d.message, (start, end)) {
                 Some(found)
             } else if let Some(name) = alloy::std_names::missing_name(&d.message) {

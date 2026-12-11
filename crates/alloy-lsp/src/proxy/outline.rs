@@ -312,6 +312,17 @@ fn push_statement(stmt: &Stmt, src: &str, toks: &[Tok], out: &mut Vec<Entry>) {
             s.fields
                 .iter()
                 .filter_map(|f| member(f.name, f.span, FIELD))
+                // A static is a member of the type: a field, or a
+                // constant.
+                .chain(s.statics.iter().filter_map(|m| {
+                    let kind = match m.is_const {
+                        Some(_) => CONSTANT,
+
+                        None => FIELD,
+                    };
+
+                    member(m.name, m.span, kind)
+                }))
                 .collect(),
         )),
 
@@ -544,6 +555,24 @@ mod tests {
         );
 
         out
+    }
+
+    /// A static of a struct is a member of its entry: a field, or a
+    /// constant.
+    #[test]
+    fn a_struct_lists_its_statics() {
+        let src =
+            "struct W\n  n: number = 0\n  static made: number = 0\n  static const MAX = 9\nend\n";
+
+        assert_eq!(
+            flat(src),
+            [
+                ("W".to_string(), STRUCT, 0),
+                ("n".to_string(), FIELD, 1),
+                ("made".to_string(), FIELD, 2),
+                ("MAX".to_string(), CONSTANT, 3),
+            ]
+        );
     }
 
     /// A block folds from its opener to the line before its `end`, a

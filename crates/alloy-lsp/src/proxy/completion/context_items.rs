@@ -1465,6 +1465,15 @@ impl State {
                 ] {
                     items.push(word(name, 14, Some(what.to_string()), from));
                 }
+
+                if self.flag_on(uri, &alloy::fflags::STATIC_MEMBERS_ANALYSIS) {
+                    for (name, what) in [
+                        ("static", "A value on the type, one for every value of it."),
+                        ("static const", "A constant on the type."),
+                    ] {
+                        items.push(word(name, 14, Some(what.to_string()), from));
+                    }
+                }
             }
 
             // A variant name is the author's own; the `end` closes the
@@ -1531,13 +1540,23 @@ impl State {
                     items.push(item);
                 }
 
+                let statics = self.flag_on(uri, &alloy::fflags::STATIC_MEMBERS_ANALYSIS);
+
                 for (name, what) in [
                     ("function", "A method; `self` first for an instance method."),
                     ("async function", "A method that returns a Future."),
                     ("private function", "A method the impl alone calls."),
+                    (
+                        "static function",
+                        "A function of the type; it takes no `self`.",
+                    ),
                     ("public", "A method everything calls, the default."),
                     ("end", "Closes the body."),
                 ] {
+                    if name == "static function" && !statics {
+                        continue;
+                    }
+
                     let written = typed.trim_end();
 
                     if whole_head && !(name.len() > written.len() && name.starts_with(written)) {
@@ -2900,7 +2919,7 @@ impl State {
 
         if !done
             .split_whitespace()
-            .all(|w| matches!(w, "private" | "public" | "async" | "function"))
+            .all(|w| matches!(w, "private" | "public" | "async" | "static" | "function"))
         {
             return None;
         }

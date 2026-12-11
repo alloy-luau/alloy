@@ -442,6 +442,7 @@ pub(crate) fn compile_file(
             .and_then(|t| t.parse().ok())
             .or(emit.wait_timeout),
         fflags: config.fflags,
+        dependency: alloy::build::in_package_store(&std::path::absolute(path).unwrap_or_default()),
         naming: config.lint.naming,
         target: config.target,
         file_name: path.to_string(),

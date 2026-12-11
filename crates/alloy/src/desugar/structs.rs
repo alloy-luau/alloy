@@ -238,11 +238,18 @@ impl<'s> Desugar<'s> {
         };
 
         self.impl_target = Some(target_name.clone());
+        self.check_impl_statics(i, &target_name);
 
         // A method of a field's name is written on the class table, and
         // a field lives on the instance; the method wins on every
-        // instance that leaves the field nil.
+        // instance that leaves the field nil. A static of the name sits
+        // in the slot the function takes.
         if let Some(fields) = self.struct_fields.get(&target_name).cloned() {
+            let statics = self
+                .struct_statics
+                .get(&target_name)
+                .cloned()
+                .unwrap_or_default();
             let mut clashes = Vec::new();
 
             for m in &i.methods {
@@ -252,14 +259,16 @@ impl<'s> Desugar<'s> {
                 let name = self.text_of(*first).to_string();
 
                 if fields.iter().any(|(f, _)| *f == name) {
-                    clashes.push((*first, name));
+                    clashes.push((*first, name, "field"));
+                } else if statics.contains(&name) {
+                    clashes.push((*first, name, "static"));
                 }
             }
 
-            for (span, name) in clashes {
+            for (span, name, what) in clashes {
                 let shown = self.display_name(&target_name);
                 let message = format!(
-                    "`{name}` is a field of `{shown}` and a method of its impl; one name holds one of the two"
+                    "`{name}` is a {what} of `{shown}` and a method of its impl; one name holds one of the two"
                 );
                 self.diagnose(span, &message);
             }
@@ -278,11 +287,7 @@ impl<'s> Desugar<'s> {
                 self.self_type.clone_from(&table_self);
             }
 
-            let has_self = m
-                .body
-                .params
-                .first()
-                .is_some_and(|p| self.text_of(p.name) == "self");
+            let has_self = self.takes_self(m);
 
             // A private method needs the prologue too: `self: Probe`,
             // written out, names the public view, which hides `count`.
@@ -363,6 +368,12 @@ impl<'s> Desugar<'s> {
                 cut.push((self.byte_start(v), self.byte_end(v), String::new()));
             }
 
+            // `static` says where the function lives, and the name after
+            // `function` says the same in Luau.
+            if let Some(s) = m.is_static {
+                cut.push((self.byte_start(s), self.byte_end(s), String::new()));
+            }
+
             if let Some(a) = m.body.is_async {
                 cut.push((self.byte_start(a), self.byte_end(a), String::new()));
             }
@@ -384,7 +395,12 @@ impl<'s> Desugar<'s> {
 
             self.copy(head, fn_tok_end);
 
-            let owner = if split && is_private {
+            // A private static stays on the class table: the code of
+            // the impl reaches it as `Target.name`, and no value of the
+            // full view stands in front of that read. The
+            // `private_access` lint guards a read from outside.
+            let on_class = self.static_members && !has_self;
+            let owner = if split && is_private && !on_class {
                 format!("{target}__private")
             } else {
                 target.clone()
@@ -877,6 +893,7 @@ impl<'s> Desugar<'s> {
         self.check_field_widths(st);
         self.check_serde_attrs(st);
         self.reject_type_bounds(st.generics, "a struct");
+        let statics = self.check_struct_statics(st);
         let name = self.decl_name(st.name);
         let start = self.byte_start(st.span);
         let end_tok = self.toks[st.span.end as usize - 1];
@@ -1173,10 +1190,61 @@ impl<'s> Desugar<'s> {
         // kept. The range starts at the attributes, so an attribute line
         // above `struct` keeps its newline.
         let cursor = self.members_on_lines(start, &members);
-        self.blank_keeping_comments(cursor, end_tok.start);
+        let mut tail = close + &class_call;
+
+        /*
+        A static writes its slot on the class table. The field lines
+        hold the members of the type, and no statement stands inside a
+        type, so the type closes where the last field ends. A static
+        below the fields writes its slot on its own lines. A static
+        above a field writes on the line the type closes on, in source
+        order, so each value runs after the ones the source put first.
+        The class is callable by then, and a value may be `new Name`.
+        */
+        if statics.is_empty() {
+            self.blank_keeping_comments(cursor, end_tok.start);
+        } else {
+            let below = statics
+                .iter()
+                .position(|s| self.byte_start(s.span) >= cursor)
+                .unwrap_or(statics.len());
+            let close_at = statics
+                .get(below)
+                .map_or(end_tok.start, |s| self.byte_start(s.span));
+            self.blank_keeping_comments(cursor, close_at);
+            let mut line = format!(" {tail}");
+            tail.clear();
+
+            for s in &statics[..below] {
+                if let Some(slot) = self.static_slot_text(&name, s) {
+                    line.push(' ');
+                    line.push_str(&slot);
+                }
+            }
+
+            self.generate(close_at, &line);
+            let mut at = close_at;
+
+            for (k, s) in statics[below..].iter().enumerate() {
+                let from = self.byte_start(s.span);
+                self.blank_keeping_comments(at, from);
+                // The first one shares its line with the close of the type.
+                let line_start = self.src[..from as usize].rfind('\n').map_or(0, |n| n + 1);
+                let indent = &self.src[line_start..from as usize];
+                let lead = match k > 0 && indent.trim().is_empty() {
+                    true => indent,
+
+                    false => " ",
+                };
+                self.blank_lines(from, self.byte_start(s.name));
+                self.static_slot(&name, s, lead);
+                at = self.byte_end(s.span);
+            }
+
+            self.blank_keeping_comments(at, end_tok.start);
+        }
 
         // Derives and attributes on the `end` line.
-        let mut tail = close + &class_call;
         let mut derives_debug = false;
         let mut derived: HashSet<String> = HashSet::new();
 
@@ -2944,6 +3012,15 @@ impl<'s> Desugar<'s> {
             self.private_types.insert(name.clone());
         }
 
+        if self.static_members {
+            let statics = st
+                .statics
+                .iter()
+                .map(|s| self.text_of(s.name).to_string())
+                .collect();
+            self.struct_statics.insert(name.clone(), statics);
+        }
+
         self.struct_fields.insert(name, fields);
     }
 
@@ -3741,7 +3818,15 @@ impl<'s> Desugar<'s> {
                 TableField::Named { name, .. } => {
                     let fname = self.text_of(*name).to_string();
 
-                    if !declared.iter().any(|(d, _)| *d == fname) {
+                    if self
+                        .struct_statics
+                        .get(&sname)
+                        .is_some_and(|s| s.contains(&fname))
+                    {
+                        let message =
+                            format!("`{fname}` is a static of `{shown}`, not a field of a value");
+                        self.diagnose(*name, &message);
+                    } else if !declared.iter().any(|(d, _)| *d == fname) {
                         let known: Vec<&str> = declared.iter().map(|(d, _)| d.as_str()).collect();
                         self.diagnose(
                             *name,

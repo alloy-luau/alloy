@@ -220,7 +220,7 @@ fn declared_name(line: &str) -> Option<String> {
     while let Some(word) = words.peek() {
         if matches!(
             *word,
-            "export" | "global" | "local" | "public" | "private" | "async" | "open"
+            "export" | "global" | "local" | "public" | "private" | "async" | "static" | "open"
         ) {
             words.next();
 

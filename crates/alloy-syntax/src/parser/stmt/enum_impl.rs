@@ -35,6 +35,20 @@ impl<'a> Parser<'a> {
             } else {
                 Vec::new()
             };
+
+            // An enum's constants are its variants: it takes no static.
+            if self.options.static_members && self.at("static") && self.name_at(1) {
+                let at = self.toks[self.pos].start as usize;
+                self.report_at(at, STATIC_IN_STRUCT);
+                self.bump();
+
+                while !self.at_end() && !self.at("end") && !self.newline_before_pos() {
+                    self.bump();
+                }
+
+                continue;
+            }
+
             let vname = self.expect_name()?;
             let mut payload = Vec::new();
 
@@ -215,6 +229,7 @@ impl<'a> Parser<'a> {
             // the file going on: the body has no `end`.
             if self.body_ends_early()
                 && !matches!(self.text(), "function" | "async")
+                && !self.static_function_follows()
                 && self.column_at(self.pos) <= self.column_at(head_start)
             {
                 self.expect_end(head_start)?;
@@ -231,20 +246,37 @@ impl<'a> Parser<'a> {
             };
             let attributes: Vec<TokSpan> = attrs.iter().map(|a| a.span).collect();
 
-            // `private function f`, `public async function g`.
+            // `private function f`, `public async function g`,
+            // `private static function h`.
             let visibility = if matches!(self.text(), "private" | "public")
-                && matches!(self.text_at(1), "function" | "async")
+                && matches!(self.text_at(1), "function" | "async" | "static")
             {
                 Some(TokSpan::new(self.bump(), self.pos))
             } else {
                 None
             };
 
-            let is_async = if self.at("async") && self.text_at(1) == "function" {
+            let mut is_async = if self.at("async")
+                && (self.text_at(1) == "function"
+                    || (self.text_at(1) == "static" && self.text_at(2) == "function"))
+            {
                 Some(TokSpan::new(self.bump(), self.pos))
             } else {
                 None
             };
+
+            let is_static = if self.static_function_follows() {
+                Some(TokSpan::new(self.bump(), self.pos))
+            } else {
+                None
+            };
+
+            // The words have one order: `async static function`.
+            if is_static.is_some() && self.at("async") && self.text_at(1) == "function" {
+                let at = self.toks[self.pos - 1].start as usize;
+                self.report_at(at, "`async` goes first: write `async static function`");
+                is_async = Some(TokSpan::new(self.bump(), self.pos));
+            }
 
             self.method_context += 1;
             let parsed = self.function_stmt(m_start, attributes);
@@ -254,6 +286,7 @@ impl<'a> Parser<'a> {
                 unreachable!("function_stmt parses a function");
             };
             f.body.is_async = is_async;
+            f.is_static = is_static;
             f.visibility = visibility;
             f.attrs = attrs;
             methods.push(f);
@@ -268,6 +301,15 @@ impl<'a> Parser<'a> {
             methods,
             span: TokSpan::new(start, self.pos),
         }))
+    }
+
+    /// `static function` at the cursor, or the `static async function`
+    /// the parse reports. An `impl` body holds functions alone, so no
+    /// other use of the word starts a member there.
+    fn static_function_follows(&self) -> bool {
+        self.at("static")
+            && (self.text_at(1) == "function"
+                || (self.text_at(1) == "async" && self.text_at(2) == "function"))
     }
 
     pub(in super::super) fn expr_list(&mut self) -> Result<Vec<Expr>, ParseError> {

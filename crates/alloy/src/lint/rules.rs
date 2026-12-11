@@ -41,6 +41,10 @@ fn directive_lints(src: &str) -> Vec<Lint> {
         .collect()
 }
 
+/// What marks the path of a `static const` in the list of constant
+/// paths, so its report names the form. No name holds a space.
+const STATIC_CONST: &str = "static ";
+
 /// The `const` members a namespace holds, as the dotted paths a source
 /// writes: `Cfg.LIMIT`, `Cfg.Inner.LIMIT`. A private member reaches no
 /// other file, so it is left out.
@@ -97,6 +101,68 @@ pub fn const_reassignments(
     macro_writes: &[(String, Vec<usize>)],
 ) -> Vec<(u32, u32, String)> {
     walk_bindings(src, toks, block, namespace_consts, macro_writes).out
+}
+
+/// The `static const` members a file can write to, as the paths its
+/// source writes: `Wallet.MAX` for a struct the file declares at its
+/// top level, and for one it imports. `foreign` holds the constants of
+/// the structs of the project, each as `Wallet.MAX`.
+///
+/// ponytail: an import reads the struct by its name alone, so two
+/// structs of one name in two modules share their constants here. Read
+/// the module of the import if that matters.
+pub fn static_consts(
+    src: &str,
+    toks: &[Tok],
+    block: &alloy_syntax::ast::Block,
+    foreign: &[String],
+) -> Vec<String> {
+    use alloy_syntax::ast::ImportKind;
+
+    let text = |span: alloy_syntax::ast::TokSpan| span.text_or_empty(src, toks);
+    let mut out = Vec::new();
+
+    for s in &block.stmts {
+        match s.under_default() {
+            Stmt::Struct(st) => {
+                for m in st.statics.iter().filter(|m| m.is_const.is_some()) {
+                    out.push(format!("{STATIC_CONST}{}.{}", text(st.name), text(m.name)));
+                }
+            }
+
+            Stmt::Import(i) => {
+                let (star, specs) = match &i.kind {
+                    ImportKind::Namespace(alias, specs) => (Some(*alias), specs.as_slice()),
+
+                    ImportKind::Both(_, specs) | ImportKind::Named(specs) => {
+                        (None, specs.as_slice())
+                    }
+
+                    ImportKind::Default(_) | ImportKind::TypeOnly(_) => continue,
+                };
+
+                for path in foreign {
+                    let Some((owner, member)) = path.split_once('.') else {
+                        continue;
+                    };
+
+                    // `import * as M`: the struct is `M.Wallet`.
+                    if let Some(alias) = star {
+                        out.push(format!("{STATIC_CONST}{}.{path}", text(alias)));
+                    }
+
+                    for spec in specs.iter().filter(|s| !s.is_type && text(s.name) == owner) {
+                        let bound = text(spec.alias.unwrap_or(spec.name));
+                        out.push(format!("{STATIC_CONST}{bound}.{member}"));
+                    }
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    out
 }
 
 /// `export local count = 0`, then `count += 1` inside a function. The
@@ -383,12 +449,30 @@ impl ConstWalk<'_> {
                     };
                     path.push(self.text(*root));
                     path.reverse();
-                    let path = path.join(".");
-                    let reassigned = match path.contains('.') {
-                        true => self.namespace_consts.contains(&path),
+                    let mut path = path.join(".");
+                    let reassigned =
+                        match path.contains('.') {
+                            true if self.namespace_consts.contains(&path) => true,
 
-                        false => self.is_const(&path),
-                    };
+                            // A `static const` of a struct, unless a local
+                            // of the struct's name hides the struct.
+                            true => {
+                                let marked = format!("{STATIC_CONST}{path}");
+                                let hit =
+                                    self.namespace_consts.contains(&marked)
+                                        && !self.scopes.iter().skip(1).flatten().any(|(n, _)| {
+                                            path.split('.').next() == Some(n.as_str())
+                                        });
+
+                                if hit {
+                                    path = marked;
+                                }
+
+                                hit
+                            }
+
+                            false => self.is_const(&path),
+                        };
                     let span = t.span();
                     let start = self.toks[span.start as usize].start;
                     let end = self.toks[span.end as usize - 1].end;
@@ -406,9 +490,20 @@ impl ConstWalk<'_> {
                     }
 
                     if reassigned {
-                        let message = format!(
-                            "`{path}` is a `const`; its value is set once and a reassignment is an error"
-                        );
+                        // `Wallet.MAX`: a `static const` reports by its
+                        // own name, the path being the way to reach it.
+                        let message = match path
+                            .strip_prefix(STATIC_CONST)
+                            .and_then(|p| p.rsplit('.').next())
+                        {
+                            Some(name) => {
+                                format!("`{name}` is a `static const`; its value is set once")
+                            }
+
+                            None => format!(
+                                "`{path}` is a `const`; its value is set once and a reassignment is an error"
+                            ),
+                        };
                         self.out.push((start, end, message));
                     }
                 }

@@ -170,6 +170,7 @@ pub const SHIM: &str = include_str!("../std/shim.luau");
 pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileError> {
     let parse_options = alloy_syntax::parser::ParseOptions {
         definitions: options.definitions,
+        static_members: options.fflags.on(&fflags::STATIC_MEMBERS_SYNTAX),
         ..alloy_syntax::parser::ParseOptions::for_path(std::path::Path::new(&options.file_name))
     };
     let parse = |text: &str| {
@@ -285,6 +286,15 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
             };
             namespace_consts.extend(lint::namespace_consts(src, toks, d, &name));
         }
+    }
+
+    if options.fflags.on(&fflags::STATIC_MEMBERS_SYNTAX) {
+        namespace_consts.extend(lint::static_consts(
+            src,
+            &parsed.lexed.toks,
+            &parsed.chunk.block,
+            &options.foreign_static_consts,
+        ));
     }
 
     let macro_writes = desugar::macro_writes(src, &options.macros);

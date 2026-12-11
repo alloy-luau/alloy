@@ -48,6 +48,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("ResultError", "4.1"),
     ("StructError", "3.6"),
     ("SyntaxError", "6.1"),
+    ("TargetError", "5.8"),
     ("TestError", "3.14"),
     ("TraitContract", "3.6"),
     ("TypeError", "5.4"),
@@ -77,6 +78,12 @@ pub fn section_kinds(number: &str) -> Vec<&'static str> {
 /// first match wins, from the most specific wording to the least.
 const KIND_RULES: &[(&[&str], &str)] = &[
     (&["internal:"], "InternalError"),
+    // A form of the Roblox layer on another platform. The report names
+    // the form, `remote` or `@cfg(server)`, which a rule below would read.
+    (
+        &["is roblox syntax, and [target] platform is"],
+        "TargetError",
+    ),
     // A limit of the Luau compiler. The report quotes a name of the
     // module, which could reach any rule below.
     (&["luau cannot compile this module"], "LuauLimit"),

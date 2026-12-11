@@ -188,6 +188,20 @@ impl Tree {
             }
         }
 
+        // Off Roblox there is no DataModel. No mount places a file, the
+        // build reads no Rojo or Argon project, and the runtime has no
+        // instance path. The aliases stay: the build writes them to the
+        // `.luaurc` of the output.
+        if !config.target.platform.is_roblox() {
+            return Self {
+                name: config.project.name.clone(),
+                aliases,
+                input,
+                out,
+                ..Self::default()
+            };
+        }
+
         // An alias-only entry names no place, so a table of those alone
         // is not a tree: the project file at the root still is.
         if config.mount.values().any(|m| !m.alias_only()) {

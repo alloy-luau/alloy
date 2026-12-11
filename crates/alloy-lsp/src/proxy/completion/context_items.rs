@@ -689,6 +689,10 @@ impl State {
                     ("edit", "RunService:IsEdit()"),
                     ("running", "RunService:IsRunning()"),
                     ("test", "an `alloy test` run"),
+                    ("roblox", "a build for the `roblox` platform"),
+                    ("lute", "a build for the `lute` platform"),
+                    ("lune", "a build for the `lune` platform"),
+                    ("luau", "a build for the `luau` platform"),
                 ];
 
                 for (name, what) in conditions {

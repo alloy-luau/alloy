@@ -182,6 +182,12 @@ fn run() -> ExitCode {
     // solver, the way `--old-solver` does.
     let new_solver = new_solver && !config.as_ref().is_some_and(|c| !c.flux.new_solver);
 
+    // `[flux] roblox_types = false`, the default off Roblox: the child
+    // gets no Roblox globals, as `alloy flux` loads none.
+    if config.as_ref().is_some_and(|c| !c.flux.roblox_types) {
+        definitions.retain(|p| !alloy::typecheck::is_roblox_definitions(p));
+    }
+
     let mut child_args: Vec<String> = vec!["lsp".to_string(), "--stdio".to_string()];
 
     // The editor's `fflags` section arrives in the first message.

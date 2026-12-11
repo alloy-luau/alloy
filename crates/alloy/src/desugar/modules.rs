@@ -444,6 +444,21 @@ impl<'s> Desugar<'s> {
     /// name: the first use carries the report, and its fix writes the
     /// import that covers every use.
     pub(crate) fn check_std_name(&mut self, at: TokSpan, name: &str) {
+        let platform = self.options.target.platform;
+
+        // A name of the `net` or `roblox` module that reaches the file
+        // with no import. An import of one reports on the import.
+        if !platform.is_roblox()
+            && crate::std_names::module_of(name)
+                .is_some_and(|m| crate::platform::ROBLOX_STD.contains(&m))
+            && !self.std_imports.contains(name)
+            && self.std_reported.insert(name.to_string())
+        {
+            self.diagnose(at, &crate::platform::message(name, platform));
+
+            return;
+        }
+
         if crate::std_names::is_std_name(name)
             && !self.options.std_globals.ambient(name)
             && !self.std_imports.contains(name)

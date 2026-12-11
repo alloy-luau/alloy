@@ -191,6 +191,16 @@ fn analyzer_trouble(status: &std::process::ExitStatus, stderr: &str) -> Option<S
 
 const TYPES_URL: &str = "https://luau-lsp.pages.dev/type-definitions";
 
+/// Whether a definitions file is the Roblox globals, by the name
+/// `roblox_definitions` gives it. The editor passes the file to the
+/// server, and a project with `[flux] roblox_types = false` leaves it
+/// out.
+pub fn is_roblox_definitions(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("globalTypes.") && n.ends_with(".d.luau"))
+}
+
 /// The Roblox globals: the luau-lsp extension's copy, the Alloy
 /// extension's copy, or one downloaded into `~/.alloy/types`. `None`
 /// with a note when none can be had.

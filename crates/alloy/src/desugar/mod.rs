@@ -261,6 +261,9 @@ pub struct EmitOptions {
     /// The check artifact goes to Luau's new solver, `[flux] new_solver`.
     /// A type that only one solver reads right picks its form by it.
     pub new_solver: bool,
+    /// `[target]`: the platform the file builds for, and the Luau
+    /// release the ship artifact must parse on. See `crate::platform`.
+    pub target: crate::config::TargetConfig,
 }
 
 /// What a call of a message reads off its declaration, in the file
@@ -568,6 +571,7 @@ impl Default for EmitOptions {
             markup: crate::naming::Markup::default(),
             attribute_types: Vec::new(),
             new_solver: true,
+            target: crate::config::TargetConfig::default(),
         }
     }
 }

@@ -443,6 +443,7 @@ pub(crate) fn compile_file(
             .or(emit.wait_timeout),
         fflags: config.fflags,
         naming: config.lint.naming,
+        target: config.target,
         file_name: path.to_string(),
         definitions: path.ends_with(".d.aly"),
         ..alloy::EmitOptions::default().imports_for_file(Path::new(path), &source)

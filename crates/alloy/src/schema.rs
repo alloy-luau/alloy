@@ -447,7 +447,7 @@ pub const TABLES: &[Table] = &[
                 "roblox_types",
                 BOOL,
                 "true",
-                "Load the Roblox globals. The file comes from the luau-lsp extension's storage, or downloads once into `~/.alloy/types`.",
+                "Load the Roblox globals. The file comes from the luau-lsp extension's storage, or downloads once into `~/.alloy/types`. The default is `false` when `[target] platform` is not `roblox`.",
             ),
             key(
                 "security_level",
@@ -510,6 +510,24 @@ pub const TABLES: &[Table] = &[
         open: None,
     },
     Table {
+        name: "target",
+        doc: "The runtime the project builds for. The RFC `config-platform-targets` describes the table; `alloy doc config` explains what each platform changes.",
+        keys: &[
+            key(
+                "platform",
+                Ty::Choice(&["roblox", "lute", "lune", "luau"]),
+                r#""roblox""#,
+                "The runtime the project runs on. On any platform but `roblox`, the Roblox layer is a `TargetError`: `remote`, `message`, `parallel`, `=>` and `->`, `@game` paths, a markup tag of a Roblox class, and the `net` and `roblox` std modules. The build writes plain modules and a `.luaurc`, with no Rojo project.",
+            ),
+            unset(
+                "luau",
+                Ty::Int,
+                "The oldest Luau release the output must parse, as the number of the release: `694` for Luau 0.694. Unset, the platform decides: `728` on `roblox` and `luau`, `694` on `lune` and `lute`. Below `728` the ship artifact writes `local` for `const`.",
+            ),
+        ],
+        open: None,
+    },
+    Table {
         name: "test",
         doc: "Where `alloy test` writes the specs: one lest spec per source with a `@test`, with everything the tests reach. `alloy doc test` explains it.",
         keys: &[
@@ -530,7 +548,7 @@ pub const TABLES: &[Table] = &[
                 "shim",
                 BOOL,
                 "true",
-                "Load engine doubles before each spec: `Vector3`, `Color3`, `Enum`, `task`, `game`, and a small Instance tree, so shared code runs on a plain VM. In Studio they do nothing.",
+                "Load engine doubles before each spec: `Vector3`, `Color3`, `Enum`, `task`, `game`, and a small Instance tree, so shared code runs on a plain VM. In Studio they do nothing. The default is `false` when `[target] platform` is not `roblox`.",
             ),
         ],
         open: None,
@@ -1290,6 +1308,7 @@ mod tests {
         config.emit.std_require = Some("@alloy".into());
         config.emit.erase_type_imports = Some(false);
         config.flux.luau_lsp = Some("luau-lsp".into());
+        config.target.luau = Some(694);
         config.project.file = Some("default.project.json".into());
         config.project.runtime = Some("@game/ReplicatedStorage/Alloy".into());
         config.alx.factory = crate::config::AlxFactory {

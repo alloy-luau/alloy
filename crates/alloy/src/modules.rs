@@ -2639,32 +2639,8 @@ fn attribute_decl(
         requires: a
             .requires
             .iter()
-            .map(|c| require_of(src, toks, c))
+            .filter_map(|c| crate::desugar::require_of(a, c, &|s| s.text(src, toks)))
             .collect(),
-    }
-}
-
-/// One `requires` clause of an `attribute`, as the check reads it.
-fn require_of(
-    src: &str,
-    toks: &[alloy_syntax::lexer::Tok],
-    c: &alloy_syntax::ast::RequireClause,
-) -> crate::desugar::Require {
-    let (member, each) = match c.member {
-        alloy_syntax::ast::RequireMember::Name(n) => (token_text(src, toks, n), false),
-
-        alloy_syntax::ast::RequireMember::Each(n) => (token_text(src, toks, n), true),
-    };
-
-    crate::desugar::Require {
-        private: c.visibility.map(|v| token_text(src, toks, v) == "private"),
-        kind: token_text(src, toks, c.kind),
-        member,
-        each,
-        shape: c
-            .shape
-            .map(|s| span_text(src, toks, s).trim().to_string())
-            .unwrap_or_default(),
     }
 }
 

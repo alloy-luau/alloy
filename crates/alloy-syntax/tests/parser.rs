@@ -1188,6 +1188,59 @@ end
     );
 }
 
+/// `where <condition>` ends a clause, after the shape or after the name
+/// of a clause with no shape. The tree keeps the condition as an
+/// expression, and the clause covers it.
+#[test]
+fn a_contract_clause_takes_a_condition() {
+    use alloy_syntax::ast::{Expr, Stmt};
+
+    let src = "attribute provider(lifecycles: Lifecycle[], dbgVal: boolean, n: number) on impl as
+    requires private field test: number where dbgVal
+    requires private function each lifecycles (self) where not dbgVal and (n >= 2 or #lifecycles == 0)
+    requires function Stop where n ~= 1
+    requires function Go(self): number where (n < 1)
+    requires function Start(self)
+end
+";
+    round_trip(src);
+
+    let lexed = alloy_syntax::lexer::lex(src).unwrap();
+    let chunk = alloy_syntax::parser::parse(src, &lexed.toks).unwrap();
+    let [Stmt::Attribute(decl)] = &chunk.block.stmts[..] else {
+        panic!("expected one attribute, found {:?}", chunk.block.stmts);
+    };
+    let conditions: Vec<Option<&str>> = decl
+        .requires
+        .iter()
+        .map(|c| {
+            c.condition
+                .as_ref()
+                .map(|e| e.span().text(src, &lexed.toks))
+        })
+        .collect();
+    assert_eq!(
+        conditions,
+        [
+            Some("dbgVal"),
+            Some("not dbgVal and (n >= 2 or #lifecycles == 0)"),
+            Some("n ~= 1"),
+            Some("(n < 1)"),
+            None,
+        ]
+    );
+    assert!(matches!(decl.requires[0].condition, Some(Expr::Name(_))));
+    assert!(
+        decl.requires[2]
+            .span
+            .text(src, &lexed.toks)
+            .ends_with("where n ~= 1")
+    );
+
+    // `where` stays a name in a file that binds it.
+    round_trip("local where = 1\nprint(where)\n");
+}
+
 /// `@cfg(cond)` on a plain statement. The statement keeps its own form
 /// under the attribute, and the tree still tiles the file.
 #[test]

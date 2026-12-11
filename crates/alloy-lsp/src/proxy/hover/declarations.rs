@@ -127,6 +127,23 @@ impl Server {
         // it is used: the arguments of this use name the members, so the
         // hover writes one line per member instead of the clause.
         let hover = expand_each(&decl.hover, &doc.source, start);
+        // A contract with a `where` asks each use for its own members.
+        // The compiler folds the conditions, so the hover lists the
+        // clauses that hold at this use.
+        let held = doc
+            .output
+            .as_ref()
+            .filter(|_| st.flag_on(uri, &alloy::fflags::CONDITIONAL_CONTRACTS_ANALYSIS))
+            .and_then(|o| {
+                o.contract_uses
+                    .iter()
+                    .find(|u| (u.start as usize..u.end as usize).contains(&start))
+            });
+        let hover = match held {
+            Some(held) => held_clauses(&hover, &held.clauses),
+
+            None => hover,
+        };
         let hover = formatted_hover(&hover, &st.fmt_config(uri));
         // The source the declaration sits in: this file, another open
         // one, or a module an import reads.
@@ -1593,14 +1610,49 @@ fn expand_each(hover: &str, source: &str, at: usize) -> String {
     out.join("\n")
 }
 
+/*
+The hover of an attribute, with the list under `**Requires**` replaced
+by the clauses that hold at one use.
+
+The compiler gives the clauses, with each `where` folded and each `each`
+expanded. A use that no clause holds at requires nothing, so the heading
+goes too.
+*/
+fn held_clauses(hover: &str, held: &[String]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut lines = hover.lines().peekable();
+
+    while let Some(line) = lines.next() {
+        if line != "**Requires**" {
+            out.push(line.to_string());
+
+            continue;
+        }
+
+        while lines.next_if(|l| l.starts_with("- `")).is_some() {}
+
+        if !held.is_empty() {
+            out.push(line.to_string());
+            out.extend(held.iter().map(|c| format!("- `{c}`")));
+        }
+    }
+
+    out.join("\n").trim_end().to_string()
+}
+
 /// A hover line that holds an `each` clause, split into the words before
 /// `each`, the parameter, and the shape after it.
 fn each_clause(line: &str) -> Option<(String, String, String)> {
     let body = line.strip_prefix("- `")?.strip_suffix('`')?;
     let (head, rest) = body.split_once("each ")?;
     // The parameter runs to the shape: `(self)` for a function, `: T` for
-    // a field. A clause with no shape is the parameter alone.
-    let at = rest.find(['(', ':']).unwrap_or(rest.len());
+    // a field. A clause with no shape is the parameter alone, up to the
+    // `where` when it has one.
+    let at = [rest.find(['(', ':']), rest.find(" where ")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
     let (param, shape) = rest.split_at(at);
 
     Some((
@@ -1678,6 +1730,15 @@ mod contract_tests {
                 "field ".to_string(),
                 "keys".to_string(),
                 ": number".to_string()
+            ))
+        );
+        // A clause with no shape ends at its `where`.
+        assert_eq!(
+            each_clause("- `function each steps where (count > 0)`"),
+            Some((
+                "function ".to_string(),
+                "steps".to_string(),
+                " where (count > 0)".to_string()
             ))
         );
         assert_eq!(each_clause("- `public function Start(self)`"), None);

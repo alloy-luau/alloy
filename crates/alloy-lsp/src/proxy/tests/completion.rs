@@ -4802,3 +4802,63 @@ fn the_receiver_decides_the_table_methods() {
     assert_eq!(labels(&st).len(), 12);
     assert!(labels(&st).iter().any(|l| l == "insert"));
 }
+
+/// The member column under a contract with a `where` reads the set the
+/// compiler folds. A member completes only at a use whose arguments
+/// turn its clause on.
+#[test]
+pub(crate) fn a_contract_condition_decides_the_members_it_offers() {
+    let options = EmitOptions {
+        fflags: alloy::fflags::FFlags::from_json(&json!({
+            "AlloyExperimentalConditionalContractsSyntax": true
+        })),
+        ..EmitOptions::default()
+    };
+    // The rows a contract puts first in the column that `head` opens.
+    let rows = |arguments: &str, head: &str| -> Vec<(String, String)> {
+        let src = format!(
+            "attribute provider(dbgVal: boolean, level: number = 0) on impl as\n    requires private field test: number where dbgVal\n    requires private function Trace(self) where dbgVal and level > 1\n    requires private function Start(self)\nend\n\nstruct S as\n    x: number\n    \nend\n\n@provider({arguments})\nimpl S as\n    \nend\n"
+        );
+        let at = src.rfind(head).expect("the head") + head.len();
+        let (mut st, uri) = one_file(&src);
+        st.docs.get_mut(uri).expect("the file").compile(
+            &options,
+            &alloy::luaux::Config::default(),
+            None,
+        );
+        let ctx = context::detect(&src, at).expect("a member column");
+
+        st.context_items(uri, at, &ctx)
+            .iter()
+            .filter(|i| i["sortText"] == "0")
+            .map(|i| {
+                (
+                    i["label"].as_str().unwrap_or_default().to_string(),
+                    i["detail"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    };
+    let labels = |arguments: &str, head: &str| -> Vec<String> {
+        rows(arguments, head)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect()
+    };
+    let (methods, fields) = ("impl S as\n    ", "x: number\n    ");
+
+    assert_eq!(labels("true, 2", methods), ["Trace", "Start"]);
+    // The default of `level` stands in, so `Trace` drops out.
+    assert_eq!(labels("true", methods), ["Start"]);
+    assert_eq!(labels("false, 2", methods), ["Start"]);
+
+    // The field of the RFC: `test` completes only where `dbgVal` is on.
+    assert_eq!(
+        rows("true", fields),
+        [(
+            "test".to_string(),
+            "requires private field test: number from `@provider`".to_string()
+        )]
+    );
+    assert_eq!(labels("false", fields), [] as [&str; 0]);
+}

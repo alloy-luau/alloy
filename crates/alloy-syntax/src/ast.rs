@@ -342,6 +342,8 @@ pub struct StructDecl {
     pub name: TokSpan,
     pub generics: Option<TokSpan>,
     pub fields: Vec<Field>,
+    /// The `static` members of the body, in source order.
+    pub statics: Vec<StaticField>,
     /// `struct UserId(number)`: the type between the parens. The
     /// struct has no field and no `end`.
     pub newtype: Option<TokSpan>,
@@ -358,6 +360,25 @@ pub struct Field {
     pub name: TokSpan,
     pub ty: TokSpan,
     pub default: Option<Expr>,
+    pub span: TokSpan,
+}
+
+/// `static made: number = 0` or `static const MAX = 1000` in a struct
+/// body: a member of the type, not of a value.
+#[derive(Debug)]
+pub struct StaticField {
+    pub attributes: Vec<Attr>,
+    /// `private` or `public`.
+    pub visibility: Option<TokSpan>,
+    /// The `static` token.
+    pub keyword: TokSpan,
+    /// The `const` token of `static const`.
+    pub is_const: Option<TokSpan>,
+    /// `read` or `write`. A static takes neither, and the emit reports it.
+    pub modifier: Option<TokSpan>,
+    pub name: TokSpan,
+    pub ty: Option<TokSpan>,
+    pub value: Option<Expr>,
     pub span: TokSpan,
 }
 
@@ -944,6 +965,8 @@ pub struct Function {
     pub exported: bool,
     /// `private function` or `public function` in an `impl`.
     pub visibility: Option<TokSpan>,
+    /// `static function` in an `impl`: the `static` token.
+    pub is_static: Option<TokSpan>,
     /// Every name token in the dotted path, with the `:` method name included.
     pub path: Vec<TokSpan>,
     pub is_method: bool,
@@ -1039,7 +1062,7 @@ pub enum ClassMember {
         ty: Option<TokSpan>,
         span: TokSpan,
     },
-    Method(Function),
+    Method(Box<Function>),
 }
 
 /*

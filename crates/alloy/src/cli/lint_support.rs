@@ -615,18 +615,23 @@ fn rewrite_note(source: &str, fix: &alloy::lint::Fix) -> String {
     format!("rewrite: {one_line}")
 }
 
-/// `--fix`: writes the `as` an `impl` or a `trait` header is missing.
+/// `--fix`: writes the `as` an `impl` or a `trait` header is missing,
+/// and the `static` a function of an `impl` with no `self` is missing.
 ///
-/// The header is a syntax error, and a file the parser reported on has
-/// no lints, so this rewrite rides on the diagnostic instead. It runs
-/// before the lint fixes, which then see a file that parses clean.
+/// Each one is an error, and a file with an error has no lints, so
+/// these rewrites ride on the diagnostic instead. They run before the
+/// lint fixes, which then see a file that compiles clean.
 pub(crate) fn apply_header_as_fixes(
     input: &Path,
     diagnostics: &[(PathBuf, alloy::Diagnostic)],
 ) -> usize {
+    let needs_static = alloy::desugar::statics::NEEDS_STATIC;
     let mut paths: Vec<&PathBuf> = diagnostics
         .iter()
-        .filter(|(rel, d)| d.message.ends_with(alloy::fmt::NEEDS_AS) && !in_package_store(rel))
+        .filter(|(rel, d)| {
+            (d.message.ends_with(alloy::fmt::NEEDS_AS) || d.message.contains(needs_static))
+                && !in_package_store(rel)
+        })
         .map(|(rel, _)| rel)
         .collect();
     paths.sort();
@@ -638,7 +643,16 @@ pub(crate) fn apply_header_as_fixes(
         let Ok(source) = fs::read_to_string(&path) else {
             continue;
         };
-        let fixes = alloy::fmt::header_as_fixes(&source);
+        let mut fixes = alloy::fmt::header_as_fixes(&source);
+
+        // The compile asks for the word under its flag alone.
+        if diagnostics
+            .iter()
+            .any(|(r, d)| r == rel && d.message.contains(needs_static))
+        {
+            fixes.extend(alloy::desugar::statics::static_word_fixes(&source));
+            fixes.sort_by_key(|f| f.start);
+        }
 
         if fixes.is_empty() {
             continue;

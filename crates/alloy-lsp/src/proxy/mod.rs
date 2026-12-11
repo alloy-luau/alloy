@@ -77,8 +77,9 @@ use hover::{
     name_solver_struct, name_solver_variable, name_trait_method, names_a_key, narrowed_field,
     optional_index_hover, prefer_constructed_struct, prefer_origin_alias, receiver_type,
     record_entry, remote_parameter_hover, remote_spec, restates_itself, restore_struct_arguments,
-    restyle_hover, restyle_signatures, service_hover, split_top, std_member_hover,
-    unlocal_parameter, used_field_hover, used_field_owner, with_return_arrows, without_self,
+    restyle_hover, restyle_signatures, service_hover, split_top, static_function_hover,
+    std_member_hover, unlocal_parameter, used_field_hover, used_field_owner, with_return_arrows,
+    without_self,
 };
 #[allow(unused_imports)]
 use navigation::{

@@ -23,9 +23,9 @@ pub(crate) use deprecated::says_deprecated;
 #[cfg(test)]
 pub(crate) use members::child_details;
 pub(crate) use members::{
-    Receiver, call_snippet, drop_receiver, hide_private, hide_record, hover_type, lands_on_member,
-    member_position, module_entries, payload_types, plain_snippet, private_fields, receiver_end,
-    receiver_id, receiver_of, sep_of, set_call,
+    Receiver, call_snippet, drop_receiver, hide_private, hide_record, hover_type, impl_methods,
+    lands_on_member, member_position, module_entries, payload_types, plain_snippet, private_fields,
+    receiver_end, receiver_id, receiver_of, sep_of, set_call,
 };
 pub(crate) use namespaces::namespace_before;
 pub(crate) use std_completions::{
@@ -1864,7 +1864,7 @@ pub(crate) fn callable_signature(text: &str) -> Option<(String, Vec<String>)> {
     let mut head = line;
 
     for word in [
-        "export ", "global ", "local ", "private ", "public ", "async ",
+        "export ", "global ", "local ", "private ", "public ", "async ", "static ",
     ] {
         head = head.strip_prefix(word).unwrap_or(head);
     }

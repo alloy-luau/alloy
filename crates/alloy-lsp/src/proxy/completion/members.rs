@@ -270,6 +270,14 @@ impl State {
             return None;
         }
 
+        // A static function has no `self`, so no member reads through
+        // the word there.
+        if self.flag_on(uri, &alloy::fflags::STATIC_MEMBERS_ANALYSIS)
+            && in_static_function(&doc.source, offset)
+        {
+            return None;
+        }
+
         let target = context::impl_target(&doc.source, offset)?;
         // A private method belongs to the impl alone, so it comes from
         // this file and no other.
@@ -284,6 +292,133 @@ impl State {
         }
 
         Some((target, methods))
+    }
+
+    /// Keeps the members of a type and the members of its values apart,
+    /// under `AlloyExperimentalStaticMembersAnalysis`. The emit writes a
+    /// static, a function of the type, and a method on one table, so the
+    /// child offers each of them after the type and after a value.
+    ///
+    /// After `Wallet.` the list holds the statics: the fields as
+    /// `field`, the constants as `constant`, and the functions that
+    /// take no `self`. After a value it holds no static. A private
+    /// static stays inside the `impl` of its type.
+    pub(crate) fn split_statics(&self, uri: &str, line: u32, character: u32, result: &mut Value) {
+        if !self.flag_on(uri, &alloy::fflags::STATIC_MEMBERS_ANALYSIS) {
+            return;
+        }
+
+        let Some(doc) = self.docs.get(uri) else {
+            return;
+        };
+        let Some(offset) = offset_of(&doc.source, line, character) else {
+            return;
+        };
+        let Some((receiver, _, sep, typed)) = context::member_at(&doc.source, offset) else {
+            return;
+        };
+        let type_named = receiver.rsplit('.').next().unwrap_or(&receiver);
+        let on_type = self.names_a_type(doc, type_named)
+            && !context::locals_in_scope(&doc.source, offset)
+                .iter()
+                .any(|l| l.name == receiver);
+        let owner = match on_type {
+            true => type_named.to_string(),
+
+            // ponytail: a value with no name to read, `f().`, keeps the
+            // child's list. Ask the child for its type if that matters.
+            false => {
+                let sigil = offset - typed - sep.len_utf8();
+
+                match super::hover::receiver_type(self, doc, sigil) {
+                    Some(owner) => owner.rsplit('.').next().unwrap_or(&owner).to_string(),
+
+                    None => return,
+                }
+            }
+        };
+        let inside = context::impl_target(&doc.source, offset)
+            .is_some_and(|t| t.rsplit('.').next() == Some(owner.as_str()));
+        // Each static of the struct: its name, its kind, and whether it
+        // is private.
+        let fields: Vec<(&str, u64, bool)> = super::hover::struct_statics(self, doc, &owner)
+            .into_iter()
+            .filter_map(|l| {
+                let kind = match l.contains("static const ") {
+                    true => 21,
+
+                    false => 5,
+                };
+
+                Some((
+                    super::hover::static_key(l)?,
+                    kind,
+                    l.starts_with("private "),
+                ))
+            })
+            .collect();
+        let sources = || {
+            std::iter::once(doc.source.as_str())
+                .chain(doc.import_sources.iter().map(String::as_str))
+                .chain(self.docs.values().map(|d| d.source.as_str()))
+        };
+        let methods = |private_too: bool| -> Vec<ImplMethod> {
+            sources()
+                .flat_map(|src| impl_methods(src, &owner, private_too))
+                .collect()
+        };
+        let all = methods(true);
+        let public = methods(false);
+        let is_private = |label: &str| !public.iter().any(|(l, _, _)| l == label);
+        let Some(items) = items_of(result) else {
+            return;
+        };
+
+        items.retain_mut(|item| {
+            let Some(label) = item.get("label").and_then(Value::as_str) else {
+                return true;
+            };
+            let field = fields.iter().find(|(name, _, _)| *name == label);
+            let function = all.iter().find(|(l, _, _)| l == label);
+
+            match (field, function) {
+                (Some((_, kind, private)), _) => {
+                    let keep = on_type && sep == '.' && (inside || !private);
+
+                    if keep {
+                        item["kind"] = json!(kind);
+                    }
+
+                    keep
+                }
+
+                // A method is called on a value, and a function of the
+                // type on the type, with a dot.
+                (None, Some((_, _, true))) => !on_type,
+
+                (None, Some((_, _, false))) => {
+                    on_type && sep == '.' && (inside || !is_private(label))
+                }
+
+                (None, None) => true,
+            }
+        });
+    }
+
+    /// Whether a name is a struct or an enum in reach of a file.
+    fn names_a_type(&self, doc: &Doc, name: &str) -> bool {
+        doc.decls
+            .iter()
+            .chain(doc.import_decls.iter())
+            .chain(self.docs.values().flat_map(|d| d.decls.iter()))
+            .any(|d| {
+                (d.name == name || d.name.rsplit('.').next() == Some(name))
+                    && d.hover.lines().nth(1).is_some_and(|l| {
+                        let l = l.trim_start().trim_start_matches("export ");
+
+                        l.starts_with("struct ") || l.starts_with("enum ")
+                    })
+            })
     }
 
     /// Drops the statics of an `impl` from a list after `self.`. The emit
@@ -1561,6 +1696,36 @@ fn after_colon(source: &str, offset: usize) -> bool {
     !(declares || in_params)
 }
 
+/// The items of a completion result, a list or the `items` of one.
+fn items_of(result: &mut Value) -> Option<&mut Vec<Value>> {
+    match result {
+        Value::Array(v) => Some(v),
+
+        Value::Object(o) => o.get_mut("items").and_then(Value::as_array_mut),
+
+        _ => None,
+    }
+}
+
+/// Whether the function of an `impl` that holds the caret takes no
+/// `self`.
+///
+/// ponytail: the nearest member head above the caret decides, so a
+/// `function` statement at the start of a line inside a method reads as
+/// a member. Walk the block structure if that matters.
+fn in_static_function(source: &str, offset: usize) -> bool {
+    source[..offset.min(source.len())]
+        .lines()
+        .rev()
+        .filter(|l| l.starts_with([' ', '\t']))
+        .find_map(context::method_rest)
+        .is_some_and(|rest| {
+            !rest
+                .split_once('(')
+                .is_some_and(|(_, params)| params.trim_start().starts_with("self"))
+        })
+}
+
 fn takes_a_self_member(source: &str, offset: usize) -> bool {
     let head = source[..offset].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
 
@@ -1579,12 +1744,12 @@ fn takes_a_self_member(source: &str, offset: usize) -> bool {
 
 /// One method of an `impl`: its label, the signature the source wrote,
 /// and whether it takes a receiver.
-type ImplMethod = (String, String, bool);
+pub(crate) type ImplMethod = (String, String, bool);
 
 /// The methods every `impl` of a struct writes, each as its label, the
 /// signature the source wrote, and whether it takes a receiver. A method
 /// with no receiver is a static, which no `self.` reaches.
-fn impl_methods(source: &str, target: &str, private_too: bool) -> Vec<ImplMethod> {
+pub(crate) fn impl_methods(source: &str, target: &str, private_too: bool) -> Vec<ImplMethod> {
     let mut out = Vec::new();
     let mut inside = false;
 
@@ -1615,9 +1780,7 @@ fn impl_methods(source: &str, target: &str, private_too: bool) -> Vec<ImplMethod
         }
 
         let private = text.starts_with("private ");
-        let body = text.strip_prefix("private ").unwrap_or(text);
-        let body = body.strip_prefix("public ").unwrap_or(body);
-        let Some(rest) = body.strip_prefix("function ") else {
+        let Some(rest) = context::method_rest(text) else {
             continue;
         };
         let label: String = rest

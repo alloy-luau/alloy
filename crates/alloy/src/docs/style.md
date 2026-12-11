@@ -564,6 +564,43 @@ impl PlayerData
 end
 ```
 
+Put a value that belongs to the type in its struct as a `static` member. Write `static function` for a function of the type that takes no `self`. `new` needs no word. The flags are `AlloyExperimentalStaticMembersSyntax` and `AlloyExperimentalStaticMembersAnalysis`.
+
+```alloy
+-- before
+struct Wallet
+    coins: number = 0
+end
+
+local made = 0
+const MAX = 1000
+
+local function create_wallet(coins: number) -> Wallet
+    made += 1
+    return new Wallet { coins = math.min(coins, MAX) }
+end
+
+print(create_wallet(5), made)
+```
+
+```alloy
+-- after
+struct Wallet
+    coins: number = 0
+    static made: number = 0
+    static const MAX = 1000
+end
+
+impl Wallet
+    static function create(coins: number) -> Wallet
+        Wallet.made += 1
+        return new Wallet { coins = math.min(coins, Wallet.MAX) }
+    end
+end
+
+print(Wallet.create(5), Wallet.made)
+```
+
 **Std**
 
 `alloy doc std` lists the types of the std, and `alloy doc Array` lists the methods of one type. Look a method up before you write a loop that does the same work.

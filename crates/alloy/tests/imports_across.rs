@@ -417,6 +417,57 @@ fn flux_types_an_installed_package_by_its_sources() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A package whose own flag is on, with a function that has no `static`
+/// word. The report that asks for the word stays off in a package
+/// store, so the package builds from its sources. A source of the
+/// project itself still draws the report.
+#[test]
+fn a_package_needs_no_static_word() {
+    let dir = installed_package("package-static");
+    let root = dir.join("app");
+    let geo = root.join("packages/luau/.ember/geo");
+    let flagged = format!("{TOML}\n[fflags]\nAlloyExperimentalStaticMembersSyntax = true\n");
+    fs::write(geo.join("alloy.toml"), &flagged).unwrap();
+    fs::write(root.join("alloy.toml"), &flagged).unwrap();
+    fs::write(
+        geo.join("src/init.aly"),
+        "export struct Point as\n    x: number\n    y: number\nend\n\nimpl Point as\n    function zero(): Point\n        return new Point { x = 0, y = 0 }\n    end\nend\n\nexport enum Color as Red, Blue end\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.aly"),
+        "import { Point } from '@packages/geo'\n\nprint(Point.zero())\n",
+    )
+    .unwrap();
+
+    let config = Config::load(&root.join("alloy.toml")).unwrap();
+    let report = alloy::build::flux_project(&root, &config).unwrap();
+
+    assert!(report.is_clean(), "{:?}", messages(&report));
+    assert!(
+        report
+            .dep_artifacts
+            .iter()
+            .any(|(p, text)| p.ends_with("geo/build/init.luau")
+                && text.contains("function Point.zero")),
+        "the package builds from its sources"
+    );
+
+    fs::write(
+        root.join("src/own.aly"),
+        "struct Own as\n    n: number\nend\n\nimpl Own as\n    function zero(): Own\n        return new Own { n = 0 }\n    end\nend\n",
+    )
+    .unwrap();
+
+    let report = alloy::build::flux_project(&root, &config).unwrap();
+    let own = messages(&report);
+
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert!(own[0].contains("`zero` takes no `self`"), "{own:?}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A relative import of the `.aly` link requires the `.luau` link file
 /// beside it. The link sits under the project's own root, outside `in`,
 /// and the build reported that the project imports itself.

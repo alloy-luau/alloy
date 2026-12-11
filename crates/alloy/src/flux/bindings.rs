@@ -46,15 +46,23 @@ impl<'s> Scan<'s> {
 
             let owner = self.enclosing_owner(i);
             let Some(owner) = owner else { continue };
+            // `private async static function f`: the words between
+            // `private` and `function`.
+            let mut f = i + 1;
 
-            if self.at(i + 1, "function") && self.is_name(i + 2) {
-                out.push((self.t(i + 2), owner));
-            } else if self.at(i + 1, "async") && self.at(i + 2, "function") && self.is_name(i + 3) {
-                out.push((self.t(i + 3), owner));
+            while matches!(self.t(f), "async" | "static") && !self.at(f + 1, ":") {
+                f += 1;
+            }
+
+            if self.at(f, "function") && self.is_name(f + 1) {
+                out.push((self.t(f + 1), owner));
             } else {
+                // `private static const MAX: T`, `private read x: T`.
                 let mut j = i + 1;
 
-                if matches!(self.t(j), "read" | "write") && self.is_name(j + 1) {
+                while matches!(self.t(j), "static" | "const" | "read" | "write")
+                    && self.is_name(j + 1)
+                {
                     j += 1;
                 }
 

@@ -3009,8 +3009,7 @@ pub(crate) fn impl_method_span(src: &str, name: &str) -> Option<(usize, usize)> 
             continue;
         }
 
-        let head = text.strip_prefix("private ").unwrap_or(text);
-        let Some(rest) = head.strip_prefix("function ") else {
+        let Some(rest) = context::method_rest(text) else {
             continue;
         };
 
@@ -3030,7 +3029,7 @@ pub(crate) fn impl_method_span(src: &str, name: &str) -> Option<(usize, usize)> 
         }
 
         let indent = line.len() - line.trim_start().len();
-        let offset = start + indent + (text.len() - head.len()) + "function ".len();
+        let offset = start + indent + (text.len() - rest.len());
         found = Some((offset, offset + name.len()));
     }
 
@@ -3127,11 +3126,7 @@ pub(crate) fn trait_method_sites(src: &str) -> Vec<MethodSite> {
         let Some((trait_path, target, header)) = &head else {
             continue;
         };
-        let body = text
-            .strip_prefix("private ")
-            .or_else(|| text.strip_prefix("public "))
-            .unwrap_or(text);
-        let Some(rest) = body.strip_prefix("function ") else {
+        let Some(rest) = context::method_rest(text) else {
             continue;
         };
         let name = name_head(rest);
@@ -3141,7 +3136,7 @@ pub(crate) fn trait_method_sites(src: &str) -> Vec<MethodSite> {
         }
 
         let indent = line.len() - line.trim_start().len();
-        let offset = start + indent + (text.len() - body.len()) + "function ".len();
+        let offset = start + indent + (text.len() - rest.len());
         let at = (offset, offset + name.len());
         out.push(MethodSite {
             trait_name: trait_path.as_deref().map(|p| last_name(p).to_string()),

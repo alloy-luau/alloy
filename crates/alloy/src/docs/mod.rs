@@ -87,6 +87,23 @@ const KIND_RULES: &[(&[&str], &str)] = &[
         &["a contract condition", "` asks for `"],
         "AttributeContract",
     ),
+    // A static of a type. A report names the author's members, which
+    // could reach any rule below.
+    (&["not a field of a value"], "ConstructorError"),
+    (&["is a `static const`"], "ConstError"),
+    (&["a unit enum is a string"], "EnumError"),
+    (
+        &[
+            "`static ",
+            "`static` is not final",
+            "`static` belongs",
+            "a static ",
+            "is a static of",
+            "as a static",
+            "static `",
+        ],
+        "StructError",
+    ),
     // Parallel Luau. A report names the author's message and function
     // names, which could reach any rule below, `Result` among them.
     (

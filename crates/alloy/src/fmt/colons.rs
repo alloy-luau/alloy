@@ -291,6 +291,7 @@ impl<'a> Walk<'a> {
             Stmt::Struct(st) => {
                 out.extend(st.generics);
                 out.extend(st.fields.iter().map(|f| f.ty));
+                out.extend(st.statics.iter().filter_map(|s| s.ty));
             }
 
             Stmt::Interface(i) => {

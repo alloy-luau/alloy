@@ -364,6 +364,10 @@ pub const TABLE: &[(&str, &str)] = &[
         "```alloy\nstruct Counter\n    count: number\nend\n\nimpl Counter\n    public function peek(self): number\n        return self.count\n    end\nend\n```\nThe default visibility, written out for symmetry with `private`. A public member is part of the struct's type in every file. Both words mark a member only before a name or `function` on the same line, so `local private = {}` and a field named `private` read as names.",
     ),
     (
+        "static",
+        "```\nstruct Wallet\n    coins: number = 0\n    static made: number = 0\n    static const MAX = 1000\nend\n\nimpl Wallet\n    static function create(coins: number): Wallet\n        Wallet.made += 1\n        return new Wallet { coins = math.min(coins, Wallet.MAX) }\n    end\nend\n```\nA member of the type. A static is one value on the type's table, `Wallet.made`, and no value of the type holds it. `static const` is a static that takes its value one time. A static needs a value, and a type unless it is a constant with a literal.\n\nA `static function` in an `impl` is a function of the type: it takes no `self`, and the call writes a dot, `Wallet.create(5)`. A `function` with `self` is a method. `new` with no `self` is a static with or without the word.\n\n`self.made` reports, and so does `new Wallet { made = 1 }`: a static is no field of a value. `private static` stays inside the `impl` of the type.\n\nThe word marks a member only at the start of a line of a `struct` or an `impl` body, so `local static = 1` and a field named `static` read as names.\n\nEmits `Wallet.made = 0` after the type. Not final: the `AlloyExperimentalStaticMembersSyntax` flag under `[fflags]` in alloy.toml turns it on, and `AlloyExperimentalStaticMembersAnalysis` gives the checker the types.",
+    ),
+    (
         "read",
         "```\nread x: T\n```\nA read-only field. `read T[]` is `ReadArray<T>`, the array without its writers.",
     ),

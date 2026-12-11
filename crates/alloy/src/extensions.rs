@@ -79,6 +79,10 @@ pub struct ProjectImpls {
     /// lint reads this list, so a call from a file that holds no impl
     /// of the struct reports.
     pub privates: Vec<(String, Vec<String>)>,
+    /// The `static const` members of the structs the project declares
+    /// at the top level of a file, each as its path: `Wallet.MAX`. A
+    /// write from a file that imports the struct reads this list.
+    pub static_consts: Vec<String>,
 }
 
 /// The `impl` blocks every source of a project writes on a struct or an
@@ -91,6 +95,12 @@ pub fn project_impls(sources: &[String]) -> ProjectImpls {
 
     for file in &files {
         out.methods.extend(file.methods.iter().cloned());
+
+        for path in &file.static_consts {
+            if !out.static_consts.contains(path) {
+                out.static_consts.push(path.clone());
+            }
+        }
 
         for (target, name) in &file.privates {
             match out.privates.iter_mut().find(|(t, _)| t == target) {
@@ -143,6 +153,9 @@ struct FileImpls {
     methods: Vec<Extension>,
     /// `(target, method)` for every method an `impl` declares private.
     privates: Vec<(String, String)>,
+    /// `Wallet.MAX` for every `static const` of a struct at the top
+    /// level of the file.
+    static_consts: Vec<String>,
     /// `(trait, target)` for every `impl Trait for S` the file writes.
     trait_impls: Vec<(String, String)>,
     /// The default methods of every `trait` the file declares, each with
@@ -201,7 +214,7 @@ pub fn private_views(src: &str) -> Vec<String> {
 /// it declares: the empty string at the top level, and `Zoo_` inside
 /// `namespace Zoo`, nesting and all. A namespace has no Luau form, so a
 /// struct of one is `Zoo_Lion` everywhere the project names it.
-fn flat_stmts<'a>(
+pub(crate) fn flat_stmts<'a>(
     stmts: &'a [Stmt],
     text: &impl Fn(TokSpan) -> &'a str,
 ) -> Vec<(String, &'a Stmt)> {
@@ -249,11 +262,26 @@ fn impls(src: &str, own: bool) -> FileImpls {
 
     let stmts = flat_stmts(&parsed.chunk.block.stmts, &text);
     let mut local: HashSet<String> = HashSet::new();
+    let mut out = FileImpls::default();
 
     for (prefix, stmt) in &stmts {
         match stmt {
             Stmt::Struct(d) => {
-                local.insert(format!("{prefix}{}", text(d.name)));
+                let name = format!("{prefix}{}", text(d.name));
+
+                // A private static is read through the struct's table,
+                // as a private function of its impl is.
+                for s in &d.statics {
+                    if s.visibility.is_some_and(|v| text(v) == "private") {
+                        out.privates.push((name.clone(), text(s.name).to_string()));
+                    }
+
+                    if s.is_const.is_some() && prefix.is_empty() {
+                        out.static_consts.push(format!("{name}.{}", text(s.name)));
+                    }
+                }
+
+                local.insert(name);
             }
 
             Stmt::Enum(d) => {
@@ -264,7 +292,6 @@ fn impls(src: &str, own: bool) -> FileImpls {
         }
     }
 
-    let mut out = FileImpls::default();
     // The parameters after `self`, as `name: type` pairs, with whether
     // the method takes `self`. An impl method and a trait's default
     // method read the same way; only their return types differ, because

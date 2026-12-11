@@ -381,7 +381,7 @@ fn function_kind(hover: &str, member: &str) -> Option<&'static str> {
     hover.lines().find_map(|line| {
         let mut line = line.trim_start();
 
-        for word in ["public ", "private ", "async "] {
+        for word in ["public ", "private ", "async ", "static "] {
             line = line.strip_prefix(word).unwrap_or(line);
         }
 
@@ -640,7 +640,9 @@ fn alloy_tokens(doc: &Doc, types: &[String], modifiers: &[String]) -> Vec<Token>
         // `yield` in a generator. The emit writes a call in its place,
         // and the child paints that call on other columns. The emit
         // drops the word of a `defer` the same way.
-        if matches!(text, "yield" | "defer" | "using")
+        // The grammar holds no `static`, so the word of a member takes
+        // its color here.
+        if matches!(text, "yield" | "defer" | "using" | "static")
             && alloy_syntax::contextual::keyword_at(src, toks, i)
         {
             push(tok.start, tok.end, "keyword", 0);
@@ -963,6 +965,32 @@ mod tests {
             .collect();
 
         assert_eq!(drawn, [(0, 6), (1, 6), (2, 6), (2, 13)]);
+    }
+
+    /// `static` in front of a member draws as a keyword, because the
+    /// grammar holds no such word. A local of the name draws as a
+    /// variable.
+    #[test]
+    fn the_static_of_a_member_draws_as_a_keyword() {
+        const SRC: &str = "struct W\n    n: number = 0\n    static made: number = 0\nend\nlocal static = 1\nprint(static)\n";
+        let doc = Doc::new(
+            SRC.to_string(),
+            1,
+            &EmitOptions::default(),
+            &alloy::luaux::Config::default(),
+            None,
+        );
+        let types = legend();
+        let drawn = alloy_tokens(&doc, &types, &[]);
+        let at = |line: u32, column: u32| {
+            drawn
+                .iter()
+                .find(|t| t.0 == line && t.1 == column)
+                .map(|t| t.3)
+        };
+
+        assert_eq!(at(2, 4), type_index(&types, "keyword"), "{drawn:?}");
+        assert_eq!(at(4, 6), type_index(&types, "variable"), "{drawn:?}");
     }
 
     /// `import(...)`, `import<<T>>(...)`, and `import "m"` are the module

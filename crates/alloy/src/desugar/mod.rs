@@ -40,6 +40,7 @@ pub(crate) mod namespaces;
 mod pipes;
 mod remotes;
 pub mod statements;
+pub mod statics;
 mod structs;
 mod type_functions;
 mod types;
@@ -112,6 +113,12 @@ pub struct EmitOptions {
     pub ship_only: bool,
     /// `[fflags]`: the flags that change the emit. See `crate::fflags`.
     pub fflags: crate::fflags::FFlags,
+    /// The source belongs to a package the project depends on: another
+    /// project builds it, or it sits in a package store. Its author
+    /// wrote it for a compiler that asked for no `static`, and the
+    /// project cannot edit it, so the reports that ask for the word
+    /// stay off. See `crate::build::in_package_store`.
+    pub dependency: bool,
     /// Extensions declared anywhere in the project, so a call by one of
     /// their names routes through the dispatcher in every file, not only
     /// in the file that declares the impl.
@@ -131,6 +138,10 @@ pub struct EmitOptions {
     /// file that holds no impl of the struct. See
     /// `crate::extensions::project_impls`.
     pub foreign_privates: Vec<(String, Vec<String>)>,
+    /// The `static const` members of the structs of the project, each
+    /// as `Wallet.MAX`, so a write from a file that imports the struct
+    /// reports. See `crate::extensions::project_impls`.
+    pub foreign_static_consts: Vec<String>,
     /// The limits of the complexity lints.
     pub thresholds: crate::lint::Thresholds,
     /// The byte ranges of the compiled text that an ingot's transform
@@ -532,10 +543,12 @@ impl Default for EmitOptions {
             check: false,
             ship_only: false,
             fflags: crate::fflags::FFlags::default(),
+            dependency: false,
             extensions: Vec::new(),
             std_globals: crate::std_names::Globals::All,
             foreign_impls: Vec::new(),
             foreign_privates: Vec::new(),
+            foreign_static_consts: Vec::new(),
             thresholds: crate::lint::Thresholds::default(),
             generated: Vec::new(),
             tests: false,
@@ -867,6 +880,8 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         self_dispatch: HashSet::new(),
         trait_required: HashMap::new(),
         struct_fields: HashMap::new(),
+        struct_statics: HashMap::new(),
+        static_members: options.fflags.on(&crate::fflags::STATIC_MEMBERS_SYNTAX),
         generic_types: HashSet::new(),
         struct_methods: HashMap::new(),
         impl_generics: HashMap::new(),
@@ -1855,6 +1870,11 @@ struct Desugar<'s> {
     /// Declared struct fields by struct name: field name and whether it
     /// carries a default.
     struct_fields: HashMap<String, Vec<(String, bool)>>,
+    /// The `static` members of each struct, by struct name: the name of
+    /// each one.
+    struct_statics: HashMap<String, Vec<String>>,
+    /// `AlloyExperimentalStaticMembersSyntax` is on.
+    static_members: bool,
     /// Structs and enums declared with type parameters: their alias
     /// needs arguments, so the check artifact leaves `self` untyped
     /// there and casts no value to the bare name.
@@ -2580,7 +2600,9 @@ pub(crate) fn stmt_children(s: &Stmt) -> Vec<Child<'_>> {
         Stmt::Struct(st) => st
             .fields
             .iter()
-            .filter_map(|f| f.default.as_ref().map(Child::Expr))
+            .filter_map(|f| f.default.as_ref())
+            .chain(st.statics.iter().filter_map(|s| s.value.as_ref()))
+            .map(Child::Expr)
             .collect(),
 
         Stmt::Trait(t) => t
@@ -2679,7 +2701,15 @@ fn stmts_non_value_spans(stmts: &[Stmt], out: &mut Vec<TokSpan>) {
 
             Stmt::Declare(d) => out.push(d.span),
 
-            Stmt::Struct(d) => out.extend(d.fields.iter().flat_map(|f| [f.name, f.ty])),
+            Stmt::Struct(d) => {
+                out.extend(d.fields.iter().flat_map(|f| [f.name, f.ty]));
+                out.extend(
+                    d.statics
+                        .iter()
+                        .flat_map(|s| [Some(s.name), s.ty])
+                        .flatten(),
+                );
+            }
 
             Stmt::Interface(d) => out.extend(d.fields.iter().flat_map(|f| [f.name, f.ty])),
 

@@ -22,7 +22,7 @@ use strings::last_word;
 // so a name unused in one of the two is still the module's public
 // surface, not dead code.
 #[allow(unused_imports)]
-pub use bodies::impl_target;
+pub use bodies::{impl_target, method_rest};
 #[allow(unused_imports)]
 pub use declarations::{declared, declared_at};
 #[allow(unused_imports)]

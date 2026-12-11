@@ -439,6 +439,18 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
 
+            // `{ static made: number }`: a type declares a shape, and a
+            // static is a value. The member reads on as a field.
+            if self.options.static_members
+                && self.at("static")
+                && self.name_at(1)
+                && self.text_at(2) == ":"
+            {
+                let at = self.toks[self.pos].start as usize;
+                self.report_at(at, STATIC_IN_STRUCT);
+                self.bump();
+            }
+
             if self.at("[") {
                 self.bump();
                 self.type_body()?;

@@ -872,6 +872,18 @@ pub const TABLES: &[Table] = &[
                 "false",
                 crate::fflags::CONDITIONAL_CONTRACTS_ANALYSIS.doc,
             ),
+            key(
+                crate::fflags::STATIC_MEMBERS_SYNTAX.name,
+                BOOL,
+                "false",
+                crate::fflags::STATIC_MEMBERS_SYNTAX.doc,
+            ),
+            key(
+                crate::fflags::STATIC_MEMBERS_ANALYSIS.name,
+                BOOL,
+                "false",
+                crate::fflags::STATIC_MEMBERS_ANALYSIS.doc,
+            ),
         ],
         open: Some(luau_flag_value),
     },

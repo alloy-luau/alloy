@@ -71,6 +71,16 @@ pub const TABLE_SHUFFLE: Flag = Flag {
     doc: "`table.shuffle(t)` puts the items of an array in a random order, in place. `table.shuffle(t, seed)` gives the same order for the same seed, on every platform. A local named `table` keeps its own `shuffle`.",
 };
 
+pub const CONDITIONAL_CONTRACTS_SYNTAX: Flag = Flag {
+    name: "AlloyExperimentalConditionalContractsSyntax",
+    doc: "A condition on a clause of an attribute contract. `requires private field test: number where dbgVal` asks for the member only at a use that turns `dbgVal` on. The condition reads the parameters of the attribute and literals. It is a boolean parameter, or a comparison of a parameter with a literal. `#list` is the count of a list parameter, and `not`, `and`, `or`, and parentheses join conditions. The compiler folds it from the arguments of each use, and no code runs. The RFC is `attributes-conditional-contracts` in alloy-luau/rfcs.",
+};
+
+pub const CONDITIONAL_CONTRACTS_ANALYSIS: Flag = Flag {
+    name: "AlloyExperimentalConditionalContractsAnalysis",
+    doc: "What the editor says about a contract condition. The hover of an attribute at a use lists the clauses that hold for the arguments of that use. With this flag off, the hover lists each clause with its `where`. It reads `AlloyExperimentalConditionalContractsSyntax`, and does nothing without it.",
+};
+
 /// Every flag this version of the compiler reads.
 pub const FLAGS: &[&Flag] = &[
     &NATIVE_IF_LOCAL,
@@ -78,6 +88,8 @@ pub const FLAGS: &[&Flag] = &[
     &TABLE_STD_INHERITANCE,
     &STRING_METHODS,
     &TABLE_SHUFFLE,
+    &CONDITIONAL_CONTRACTS_SYNTAX,
+    &CONDITIONAL_CONTRACTS_ANALYSIS,
 ];
 
 /// The value of one flag. An Alloy flag is `true` or `false`; a Luau

@@ -2424,6 +2424,16 @@ const deeper = HashMap.new<<string, HashMap<string, Pair<number, string>[]>[]>>(
         );
     }
 
+    /// A clause with a `where` takes one form: one space on each side
+    /// of the word, and the condition spaced as an expression.
+    #[test]
+    fn a_contract_condition_takes_one_form() {
+        stable(
+            "attribute provider(lifecycles: Lifecycle[], dbgVal: boolean, n: number) on impl as\n  requires private field test: number   where   dbgVal\n  requires private function each lifecycles (self)where not dbgVal and(n>=2 or #lifecycles==0)\n  requires function Stop where n~=1\n  requires function Go(self): number where(n<1)\nend\n",
+            "attribute provider(lifecycles: Lifecycle[], dbgVal: boolean, n: number) on impl as\n  requires private field test: number where dbgVal\n  requires private function each lifecycles(self) where not dbgVal and (n >= 2 or #lifecycles == 0)\n  requires function Stop where n ~= 1\n  requires function Go(self): number where (n < 1)\nend\n",
+        );
+    }
+
     /// `function` after `is not` names a type, as after `is`. fmt read
     /// it as a function, and every later line took one more indent.
     #[test]

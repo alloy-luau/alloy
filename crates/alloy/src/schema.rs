@@ -860,6 +860,18 @@ pub const TABLES: &[Table] = &[
                 "false",
                 crate::fflags::TABLE_SHUFFLE.doc,
             ),
+            key(
+                crate::fflags::CONDITIONAL_CONTRACTS_SYNTAX.name,
+                BOOL,
+                "false",
+                crate::fflags::CONDITIONAL_CONTRACTS_SYNTAX.doc,
+            ),
+            key(
+                crate::fflags::CONDITIONAL_CONTRACTS_ANALYSIS.name,
+                BOOL,
+                "false",
+                crate::fflags::CONDITIONAL_CONTRACTS_ANALYSIS.doc,
+            ),
         ],
         open: Some(luau_flag_value),
     },

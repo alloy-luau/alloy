@@ -522,6 +522,48 @@ end
 table.shuffle(cards)
 ```
 
+Put a `where` on a `requires` clause when a contract depends on an argument of the attribute. Do not write a second attribute for the flag. The flags are `AlloyExperimentalConditionalContractsSyntax` and `AlloyExperimentalConditionalContractsAnalysis`.
+
+```alloy
+-- before
+attribute provider on impl as
+    requires private function Start(self)
+end
+
+attribute provider_debug on impl as
+    requires private function Start(self)
+    requires private field trace: number
+end
+
+struct PlayerData
+    private trace: number
+end
+
+@provider_debug
+impl PlayerData
+    private function Start(self)
+    end
+end
+```
+
+```alloy
+-- after
+attribute provider(debug: boolean = false) on impl as
+    requires private function Start(self)
+    requires private field trace: number where debug
+end
+
+struct PlayerData
+    private trace: number
+end
+
+@provider(true)
+impl PlayerData
+    private function Start(self)
+    end
+end
+```
+
 **Std**
 
 `alloy doc std` lists the types of the std, and `alloy doc Array` lists the methods of one type. Look a method up before you write a loop that does the same work.

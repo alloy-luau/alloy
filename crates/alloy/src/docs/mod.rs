@@ -80,6 +80,13 @@ const KIND_RULES: &[(&[&str], &str)] = &[
     // A limit of the Luau compiler. The report quotes a name of the
     // module, which could reach any rule below.
     (&["luau cannot compile this module"], "LuauLimit"),
+    // The condition of an attribute contract. A report quotes the
+    // condition and the names of the author, `result` among them, which
+    // could reach any rule below.
+    (
+        &["a contract condition", "` asks for `"],
+        "AttributeContract",
+    ),
     // Parallel Luau. A report names the author's message and function
     // names, which could reach any rule below, `Result` among them.
     (

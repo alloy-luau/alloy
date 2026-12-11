@@ -755,7 +755,7 @@ fn alloy_tokens(doc: &Doc, types: &[String], modifiers: &[String]) -> Vec<Token>
                             push(t.start, t.end, "parameter", 0);
                         }
 
-                        TokKind::Ident if matches!(word, "requires" | "each") => {
+                        TokKind::Ident if matches!(word, "requires" | "each" | "where") => {
                             push(t.start, t.end, "keyword", 0);
                         }
 
@@ -1397,6 +1397,7 @@ mod tests {
             "    requires public function Start(self)\n",
             "    requires private field state: number\n",
             "    requires function each lifecycles (self)\n",
+            "    requires function Stop(self) where #lifecycles > 0\n",
             "end\n",
             "\n",
             "attribute plain on function\n",
@@ -1432,6 +1433,7 @@ mod tests {
         assert_eq!(at("state: number"), Some("property"), "{drawn:?}");
         assert_eq!(at("each lifecycles ("), Some("keyword"), "{drawn:?}");
         assert_eq!(at("lifecycles (self)"), Some("parameter"), "{drawn:?}");
+        assert_eq!(at("where #lifecycles"), Some("keyword"), "{drawn:?}");
 
         // `attribute plain on function` opens no body, so the `function`
         // of its target line stays a word of the grammar.

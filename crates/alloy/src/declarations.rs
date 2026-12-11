@@ -1368,7 +1368,7 @@ member, and the shape.
 
 `requires private function each lifecycles(self)` keeps the `each`, and
 the language server expands it against the arguments of a use. The
-declaration knows no arguments.
+declaration knows no arguments, so a `where` stays on the clause too.
 */
 pub fn require_text<'a>(
     c: &alloy_syntax::ast::RequireClause,
@@ -1403,6 +1403,11 @@ pub fn require_text<'a>(
         }
 
         out.push_str(shape);
+    }
+
+    if let Some(condition) = &c.condition {
+        out.push_str(" where ");
+        out.push_str(text(condition.span()).trim());
     }
 
     out

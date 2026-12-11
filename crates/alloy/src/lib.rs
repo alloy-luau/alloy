@@ -97,6 +97,10 @@ pub struct Output {
     /// under the attribute does not carry. The language server writes
     /// them in and completes their names.
     pub contract_gaps: Vec<desugar::ContractGap>,
+    /// The clauses that hold at each use of an attribute whose contract
+    /// carries a condition. The language server lists them in the hover
+    /// of that use.
+    pub contract_uses: Vec<desugar::ContractUse>,
     /// Each `|>` of a pipe, by the byte it starts at, with the name of
     /// the local that holds the value it passes on. The language server
     /// hovers the operator as that local.
@@ -497,6 +501,7 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         lowered: None,
         parsed_clean,
         contract_gaps: rendered.contract_gaps,
+        contract_uses: rendered.contract_uses,
         pipe_ops: rendered.pipe_ops,
         emit_layout: rendered.emit_layout,
     })

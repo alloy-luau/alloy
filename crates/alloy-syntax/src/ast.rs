@@ -464,7 +464,7 @@ pub struct AttributeDecl {
 /*
 One `requires` clause of an attribute contract:
 
-    requires <visibility>? <kind> <name> <shape>
+    requires <visibility>? <kind> <name> <shape> (where <condition>)?
 
 A clause says what the thing the attribute sits on must carry. The
 compiler checks it where the attribute is used, and emits nothing: a
@@ -480,6 +480,9 @@ pub struct RequireClause {
     /// A function's parameter list, as a span from `(`, with the return
     /// type when the clause writes one. A field's type, after the `:`.
     pub shape: Option<TokSpan>,
+    /// The condition after `where`. The clause applies at a use only
+    /// when it holds for the arguments of that use.
+    pub condition: Option<Expr>,
     pub span: TokSpan,
 }
 

@@ -3695,3 +3695,102 @@ fn an_ingot_hover_on_a_roblox_member_takes_the_member_hover() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The hover of an attribute at a use lists the clauses that hold for
+/// the arguments of that use. The declaration keeps each clause as the
+/// source writes it, and so does a use with the analysis flag off.
+#[test]
+fn a_contract_hover_lists_the_clauses_that_hold_at_the_use() {
+    use super::documents::Recorder;
+
+    let src = concat!(
+        "enum Lifecycle as\n    Init\n    Start\nend\n\n",
+        "attribute provider(lifecycles: Lifecycle[], dbgVal: boolean) on impl as\n",
+        "    requires private function each lifecycles (self)\n",
+        "    requires private field test: number where dbgVal\n",
+        "end\n\n",
+        "struct A as\n    x: number\nend\n\n",
+        "@provider([ Lifecycle.Init ], true)\nimpl A as\nend\n\n",
+        "@provider([ Lifecycle.Start ], false)\nimpl A as\nend\n\n",
+        "@provider([], false)\nimpl A as\nend\n"
+    );
+    let hover = |analysis: bool, needle: &str| -> String {
+        let (mut st, uri) = one_file(src);
+        st.fflags = alloy::fflags::FFlags::from_json(&json!({
+            "AlloyExperimentalConditionalContractsSyntax": true,
+            "AlloyExperimentalConditionalContractsAnalysis": analysis,
+        }));
+        let options = EmitOptions {
+            fflags: st.fflags.clone(),
+            ..EmitOptions::default()
+        };
+        st.docs.get_mut(uri).expect("the file").compile(
+            &options,
+            &alloy::luaux::Config::default(),
+            None,
+        );
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let server = Server::new(
+            Box::new(std::io::sink()),
+            Box::new(Recorder(Arc::clone(&log))),
+            Vec::new(),
+            None,
+        );
+        *server.state.lock().expect("state") = st;
+        let (line, character) = position_of(src, src.find(needle).expect("needle") + 1);
+        let message = json!({ "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": line, "character": character },
+        } });
+        assert!(
+            server.declaration_hover(uri, &message, &json!(1)),
+            "{needle}"
+        );
+
+        let sent = String::from_utf8_lossy(&log.lock().expect("the log")).into_owned();
+        let body: Value =
+            serde_json::from_str(sent.split("\r\n\r\n").last().expect("body")).expect("json");
+
+        body["result"]["contents"]["value"]
+            .as_str()
+            .expect("value")
+            .to_string()
+    };
+
+    let on = hover(true, "@provider([ Lifecycle.Init ], true)");
+    assert!(
+        on.ends_with(
+            "**Requires**\n- `private function Init(self)`\n- `private field test: number`"
+        ),
+        "{on}"
+    );
+
+    let off = hover(true, "@provider([ Lifecycle.Start ], false)");
+    assert!(
+        off.ends_with("**Requires**\n- `private function Start(self)`"),
+        "{off}"
+    );
+
+    // No clause holds, so the use requires nothing.
+    let none = hover(true, "@provider([], false)");
+    assert!(none.contains("@provider("), "{none}");
+    assert!(!none.contains("**Requires**"), "{none}");
+
+    // The declaration knows no use.
+    let decl = hover(true, " provider(lifecycles");
+    assert!(
+        decl.ends_with(
+            "- `private function each lifecycles(self)`\n- `private field test: number where dbgVal`"
+        ),
+        "{decl}"
+    );
+
+    // With the analysis flag off the hover folds nothing.
+    let plain = hover(false, "@provider([ Lifecycle.Start ], false)");
+    assert!(
+        plain.ends_with(
+            "- `private function Start(self)`\n- `private field test: number where dbgVal`"
+        ),
+        "{plain}"
+    );
+}

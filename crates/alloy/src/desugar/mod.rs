@@ -369,7 +369,8 @@ pub struct ContractGap {
 
 pub use actors::{ParallelMove, parallel_move};
 pub use attributes::signature_ret_type;
-pub use contracts::{element_type, is_string_union};
+pub(crate) use contracts::require_of;
+pub use contracts::{Condition, Value, element_type, is_string_union};
 pub use statements::{names_a_future, pattern_type, signature_with_pattern_types};
 
 /// One `requires` clause of an attribute contract, as the prescan keeps
@@ -389,6 +390,21 @@ pub struct Require {
     /// A function's parameter list as the clause writes it, `(self)`, or
     /// a field's type. Empty when the clause states no shape.
     pub shape: String,
+    /// The condition after `where`, as the source writes it and as the
+    /// fold reads it. `None` for a clause that applies at every use.
+    pub condition: Option<(String, Condition)>,
+}
+
+/// The clauses that hold at one use of an attribute whose contract
+/// carries a condition. The hover of the attribute lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractUse {
+    /// The byte range of the attribute.
+    pub start: u32,
+    pub end: u32,
+    /// One clause per entry, `private field test: number`, with `each`
+    /// expanded.
+    pub clauses: Vec<String>,
 }
 
 pub use structs::RENAME_STYLES;
@@ -576,6 +592,8 @@ pub struct Rendered {
     pub tests: Vec<(String, bool)>,
     /// The members an attribute contract asked for and did not find.
     pub contract_gaps: Vec<ContractGap>,
+    /// See [`crate::Output::contract_uses`].
+    pub contract_uses: Vec<ContractUse>,
     /// See [`crate::Output::pipe_ops`].
     pub pipe_ops: Vec<(u32, String)>,
     /// See [`crate::Output::emit_layout`].
@@ -819,6 +837,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         enum_payloads: HashMap::new(),
         impl_methods: HashMap::new(),
         contract_gaps: Vec::new(),
+        contract_uses: Vec::new(),
         pipe_topics: Vec::new(),
         pipe_next: 0,
         comp_next: 0,
@@ -1133,6 +1152,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         ext_used: d.ext_hit,
         tests: d.test_names,
         contract_gaps: d.contract_gaps,
+        contract_uses: d.contract_uses,
         pipe_ops: d.pipe_ops,
         emit_layout: d.emit_layout,
         contract_names: d.contract_names,
@@ -1747,6 +1767,8 @@ struct Desugar<'s> {
     /// source order. The report names each one; this is what the editor
     /// writes in.
     contract_gaps: Vec<ContractGap>,
+    /// See [`crate::Output::contract_uses`].
+    contract_uses: Vec<ContractUse>,
     /// The piped value of each `|>` whose body is rendering, innermost
     /// last.
     pipe_topics: Vec<pipes::Topic>,

@@ -2080,6 +2080,18 @@ pub(crate) fn alloy_wording(
         .take(ec.saturating_sub(sc) as usize)
         .collect();
 
+    // The emit of `new Name` has no `new` word, so the map gives a
+    // report on it the first letter of the keyword. The report covers
+    // `new Name`, where the mistake is.
+    if ec.saturating_sub(sc) <= 1
+        && line
+            .get(byte_column(doc, sl, sc) - 1..)
+            .is_some_and(|rest| rest.starts_with("new "))
+    {
+        let name = sc + 4;
+        d["range"] = range_value((sl, sc), (sl, name + word_width(doc, sl, name)));
+    }
+
     // `new Plain { }` on a type alias, `x is Alias`, `impl T for Alias`,
     // and `new n { }` on a value each emit a name the artifact never
     // binds. The compiler writes these sentences, so the terminal and

@@ -914,6 +914,13 @@ impl State {
                 if spec.is_none() {
                     let (start, end, close) = from_clause_at(&doc.source, offset);
                     let q = imports::quote_for(&doc.source, self.fmt_config(uri).quote_style);
+                    // `import {wor`: the accept writes the space the
+                    // author left out after the brace.
+                    let pad = match doc.source[..from].ends_with('{') {
+                        true => " ",
+
+                        false => "",
+                    };
 
                     for (spec, e) in self.project_exports(uri, prefix) {
                         let Some(label) = listed(&e) else {
@@ -933,9 +940,10 @@ impl State {
                                     position_of(&doc.source, from),
                                     position_of(&doc.source, end),
                                 ),
-                                "newText": format!("{label}{clause}"),
+                                "newText": format!("{pad}{label}{clause}"),
                             });
                         } else {
+                            item["textEdit"]["newText"] = json!(format!("{pad}{label}"));
                             item["additionalTextEdits"] = json!([{
                                 "range": range_value(
                                     position_of(&doc.source, start),

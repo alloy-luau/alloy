@@ -316,6 +316,10 @@ impl Server {
         alloy::luaux::Config,
         Option<std::sync::Arc<alloy::ingot::Ingots>>,
     ) {
+        // Each caller compiles the document with what this returns.
+        self.compiles
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
         let (mut options, jsx, ingots) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let (o, j) = st.options_for(uri);
@@ -1454,7 +1458,9 @@ impl Server {
         .flatten()
         .collect();
 
-        if !settle {
+        // The child heard each change, and the pass before this one
+        // sent the dependents again for the same text.
+        if !settle || (!moved && told) {
             return;
         }
 

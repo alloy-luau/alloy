@@ -4031,6 +4031,21 @@ pub(crate) fn an_import_list_with_no_module_lists_the_project() {
     assert_eq!(cog["detail"], json!("from './wheel'"));
     assert_eq!(cog["textEdit"]["newText"], json!("Cog } from './wheel'"));
 
+    // `import {Co}`: the brace has no space after it, so the accept
+    // writes one in front of the name.
+    for (tight, at) in [("import {Co}\n", 10), ("import {Co\n", 10)] {
+        let st = files(&[("file:///t.aly", tight), ("file:///wheel.aly", wheel)]);
+        let ctx = context::detect(tight, at).expect("a context");
+        let rows = st.context_items("file:///t.aly", at, &ctx);
+        let cog = rows
+            .iter()
+            .find(|i| i["label"] == json!("Cog"))
+            .expect("the export of the other module");
+        let text = cog["textEdit"]["newText"].as_str().expect("the edit");
+
+        assert!(text.starts_with(" Cog"), "{tight:?}: {text:?}");
+    }
+
     // The module is named: its own exports, with no clause to write.
     let named = "import {  } from \"./wheel\"\n";
     let st = files(&[("file:///t.aly", named), ("file:///wheel.aly", wheel)]);

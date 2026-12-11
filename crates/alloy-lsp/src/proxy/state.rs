@@ -79,6 +79,10 @@ pub(crate) struct State {
     /// id of the question (`completion::receiver_id`). The answer comes
     /// before the answer to the completion that asked.
     pub(crate) receiver: Option<(String, completion::Receiver)>,
+    /// The type of each finished argument of the call a signature
+    /// question is in, under the key of the question
+    /// (`signature::call_key`). The child answers these first.
+    pub(crate) arguments: Option<(String, Vec<Option<String>>)>,
     /// The set last published per source URI. A pass over the
     /// workspace opens every file, the editor opens it again, and the
     /// child answers each time: the same set again teaches the editor

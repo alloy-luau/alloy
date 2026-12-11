@@ -27,7 +27,7 @@ Commands:
   migrate         Rewrite alloy.toml as .config.aly
   ingot           Scaffold, inspect, or run an extension
   mcp             Serve the docs to a coding agent over MCP
-  self            Install, update, or remove the binaries
+  self            Set up an editor for alloy.toml, or print its schema
   help            Show this screen
 
 Options:
@@ -37,23 +37,52 @@ Options:
 
 /// The help text for `alloy self`, shown without the logo.
 pub const SELF_TEXT: &str = "\
-Usage: alloy self <command> [--dir <path>]
+Usage: alloy self <command> [options]
 
 Commands:
-  install         Copy alloy and alloy-lsp to ~/.alloy/bin; what is not
-                  beside this binary comes from the GitHub release
-  update          Fetch a release and install its binaries: the latest,
-                  the one --version names, or a candidate with --rc
-  uninstall       Remove the binaries from ~/.alloy/bin
-  code            Write ~/.alloy/alloy.schema.json and point VS Code and Zed at it
+  code            Write ~/.alloy/alloy.schema.json and point VS Code and Zed at it.
+                  Run it again after an update of alloy
   schema          Print the JSON Schema of alloy.toml
 
 Options:
-  --dir <path>    Install to, or remove from, <path>; code writes beside it
-  --version <v>   With update: fetch this release instead of the latest
-  --prerelease    With update: take a release candidate or a beta while
-                  it is newer than the latest release; also --rc, --beta
+  --dir <path>    With code: write the schema beside <path>, not beside
+                  ~/.alloy/bin
   --dry-run       With code: print the edits and write nothing
+
+Alloy does not install or update itself. Cargo or a tool manager does.
+
+Install:
+  cargo install alloy-luau
+  rokit add alloy-luau/alloy
+  embr tool add alloy
+";
+
+/// The help text for `alloy lsp`. The main screen does not list the
+/// command: an editor extension runs it, not a person.
+pub const LSP_TEXT: &str = "\
+Usage: alloy lsp [options] [-- <luau-lsp arguments>]
+
+Starts the Alloy language server on stdin and stdout. An editor
+extension runs this command. The server compiles each Alloy buffer in
+memory, gives the Luau to a child luau-lsp, and maps each answer back
+to the source.
+
+Options:
+  --luau-lsp <path>     The luau-lsp binary for the child. The default is
+                        ALLOY_LUAU_LSP, then luau-lsp on PATH
+  --definitions <path>  A definitions file for the child, .d.luau or
+                        .d.aly. A relative path reads from the workspace
+                        root. Repeatable
+  --docs <path>         The API docs JSON for the child, for hover text
+  --old-solver          Run the child with the old type solver
+  --log-level <level>   What stderr shows: off, error, warn, info, debug,
+                        or trace. The default is ALLOY_LSP_LOG, then warn
+  --log                 The same as --log-level trace
+  -V, --version         Print the version of the server
+  -- <arguments>        Pass the rest to luau-lsp as given
+
+The project adds its own definitions: every .d.aly under [build] in,
+and each [flux] definitions entry.
 ";
 
 pub const INGOT_TEXT: &str = "\

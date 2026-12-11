@@ -5,14 +5,16 @@
 //! the source's. One session at a time: `set_source` compiles, and the
 //! other calls read what it compiled.
 
+// Three files of the language server, shared by path. They name each
+// other through `super`, so they compile here and under `crate::lsp`.
 #[allow(dead_code)]
-#[path = "../../alloy-lsp/src/context/mod.rs"]
+#[path = "../../alloy/src/lsp/context/mod.rs"]
 mod context;
 #[allow(dead_code)]
-#[path = "../../alloy-lsp/src/keywords.rs"]
+#[path = "../../alloy/src/lsp/keywords.rs"]
 mod keywords;
 #[allow(dead_code)]
-#[path = "../../alloy-lsp/src/names.rs"]
+#[path = "../../alloy/src/lsp/names.rs"]
 mod names;
 
 use std::cell::RefCell;

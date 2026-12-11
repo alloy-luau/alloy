@@ -30,7 +30,7 @@ pub(crate) const BUILTIN_BOUNDS: &[&str] = &[
 ];
 
 /// The targets a built-in attribute takes, or `None` when the name is
-/// not one. The list mirrors `builtin_attribute_targets` in alloy-lsp.
+/// not one. The list mirrors `builtin_attribute_targets` in `lsp/names.rs`.
 pub(crate) fn builtin_attr_targets(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "derive" | "sealed" => &["struct", "enum"],

@@ -854,6 +854,12 @@ pub const TABLES: &[Table] = &[
                 "false",
                 crate::fflags::STRING_METHODS.doc,
             ),
+            key(
+                crate::fflags::TABLE_SHUFFLE.name,
+                BOOL,
+                "false",
+                crate::fflags::TABLE_SHUFFLE.doc,
+            ),
         ],
         open: Some(luau_flag_value),
     },

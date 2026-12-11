@@ -2863,6 +2863,7 @@ impl Server {
                             // module alone.
                             extra.extend(st.impl_self_members(uri, line, character, result));
                             extra.extend(st.table_method_completions(uri, line, character, result));
+                            extra.extend(st.table_shuffle_completion(uri, line, character, result));
                         }
 
                         let (from_ingots, incomplete) = st

@@ -66,12 +66,18 @@ pub const STRING_METHODS: Flag = Flag {
     doc: "More methods on a string: `s:trim()`, `s:trim_start()`, `s:trim_end()`, `s:starts_with(prefix)`, `s:ends_with(suffix)`, `s:contains(part)`, `s:pad_start(width, fill)`, and `s:pad_end(width, fill)`. A method the value has under the same name comes first.",
 };
 
+pub const TABLE_SHUFFLE: Flag = Flag {
+    name: "AlloyExperimentalTableShuffle",
+    doc: "`table.shuffle(t)` puts the items of an array in a random order, in place. `table.shuffle(t, seed)` gives the same order for the same seed, on every platform. A local named `table` keeps its own `shuffle`.",
+};
+
 /// Every flag this version of the compiler reads.
 pub const FLAGS: &[&Flag] = &[
     &NATIVE_IF_LOCAL,
     &NATIVE_EXPORT,
     &TABLE_STD_INHERITANCE,
     &STRING_METHODS,
+    &TABLE_SHUFFLE,
 ];
 
 /// The value of one flag. An Alloy flag is `true` or `false`; a Luau

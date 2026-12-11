@@ -507,6 +507,21 @@ local function command(input: string, history: { string }) -> string?
 end
 ```
 
+Use `table.shuffle` for a random order. The flag is `AlloyExperimentalTableShuffle`.
+
+```luau
+-- before
+for i = #cards, 2, -1 do
+    local j = math.random(i)
+    cards[i], cards[j] = cards[j], cards[i]
+end
+```
+
+```alloy
+-- after
+table.shuffle(cards)
+```
+
 **Std**
 
 `alloy doc std` lists the types of the std, and `alloy doc Array` lists the methods of one type. Look a method up before you write a loop that does the same work.

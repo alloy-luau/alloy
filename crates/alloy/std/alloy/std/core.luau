@@ -3483,6 +3483,32 @@ function alloy.table_call(receiver: any, name: string, ...: any): ...any
 	return lib[name](receiver, ...)
 end
 
+-- A seed needs a generator of the std's own: `Random` is Roblox alone,
+-- and `math.randomseed` changes the state of the whole VM.
+
+--- `table.shuffle(t, seed)` puts the items of an array in a random
+--- order, in place. The same seed gives the same order on every
+--- platform. With no seed the order comes from `math.random`.
+function alloy.shuffle<T>(t: { T }, seed: number?)
+	if seed == nil then
+		for i = #t, 2, -1 do
+			local j = math.random(i)
+			t[i], t[j] = t[j], t[i]
+		end
+		return
+	end
+	-- ponytail: a Lehmer generator, 48271 mod 2^31 - 1. Each product
+	-- stays under 2^53, so a double holds it exactly. `state % i` has a
+	-- bias of about i / 2^31. Use Luau's own generator when its `table`
+	-- library has a `shuffle`.
+	local state = math.floor(seed) % 2147483646 + 1
+	for i = #t, 2, -1 do
+		state = state * 48271 % 2147483647
+		local j = state % i + 1
+		t[i], t[j] = t[j], t[i]
+	end
+end
+
 -- The row of `TableStd` for a receiver and the name of the call: `lib`
 -- for a plain table with no property of that name, `own` for the rest.
 type function __table_kind(T: type, N: type)

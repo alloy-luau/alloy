@@ -164,6 +164,34 @@ fn a_string_method_goes_through_the_runtime() {
     assert!(off.ship.contains("s:trim()"), "{}", off.ship);
 }
 
+/// `table.shuffle` is the std's function in both artifacts, as a call
+/// and as a value. A local named `table` keeps its own, and so does a
+/// file with the flag off.
+#[test]
+fn table_shuffle_goes_to_the_std() {
+    const SHUFFLE: &str = "AlloyExperimentalTableShuffle = true\n";
+    let src = "local xs = { 1, 2, 3 }\ntable.shuffle(xs)\ntable.shuffle(xs, 7)\nlocal f = table.shuffle\nprint(f)\n";
+    let out = compiled_with(src, SHUFFLE);
+    assert_eq!(messages(&out), [] as [&str; 0]);
+
+    for artifact in [&out.ship, &out.check] {
+        for want in [
+            "\n__alloy.shuffle(xs)\n",
+            "\n__alloy.shuffle(xs, 7)\n",
+            "local f = __alloy.shuffle\n",
+        ] {
+            assert!(artifact.contains(want), "{want}\n{artifact}");
+        }
+    }
+
+    let own = "local table = { shuffle = print }\ntable.shuffle(1)\n";
+    let out = compiled_with(own, SHUFFLE);
+    assert!(out.ship.contains("\ntable.shuffle(1)"), "{}", out.ship);
+
+    let off = compiled(src);
+    assert!(off.ship.contains("\ntable.shuffle(xs)\n"), "{}", off.ship);
+}
+
 /// A new function of a std module compiles. A local of the same name
 /// is not the std module.
 #[test]

@@ -66,7 +66,20 @@ impl State {
             return Vec::new();
         };
         let taken = labels_of(result);
-        let table = table_receiver(&doc.source, offset, &taken)
+        // The child lists no method after `x:` for an array, and none
+        // for a dictionary, a record, `nil`, or a name it does not
+        // know. Its hover of `x` tells them apart (`ask_receiver`).
+        let id = receiver_id(uri, line, character);
+        let receiver = match &self.receiver {
+            // An Array has members of its own, and takes the rest.
+            _ if taken.iter().any(|t| t == "swap_remove") => Receiver::Array,
+
+            Some((asked, receiver)) if *asked == id => *receiver,
+
+            _ => Receiver::Other,
+        };
+        let table = receiver != Receiver::Other
+            && after_colon(&doc.source, offset)
             && self.flag_on(uri, &alloy::fflags::TABLE_STD_INHERITANCE);
         let string = string_receiver(&doc.source, offset, &taken)
             && self.flag_on(uri, &alloy::fflags::STRING_METHODS);
@@ -82,6 +95,11 @@ impl State {
         methods
             .iter()
             .filter(|(label, _, _)| !taken.iter().any(|t| t == label))
+            // `insert` and `sort` read the items of an array. A
+            // dictionary has none.
+            .filter(|(label, _, _)| {
+                !table || receiver == Receiver::Array || ANY_TABLE.contains(label)
+            })
             .map(|(label, signature, doc)| {
                 let mut item = json!({
                     "label": label,
@@ -1353,16 +1371,124 @@ fn string_receiver(source: &str, offset: usize, taken: &[String]) -> bool {
             .all(|m| taken.iter().any(|t| t == m))
 }
 
-/// Whether the caret follows a `:` on a value that takes the methods of
-/// the `table` library. The child lists no member for a plain table, so
-/// an empty answer after `x:` reads as one. An Array has members of its
-/// own, and takes the rest from the library.
+/// The methods of the `table` library that read no item: a dictionary
+/// takes them too.
+const ANY_TABLE: [&str; 4] = ["clear", "clone", "freeze", "isfrozen"];
+
+/// What the value before a `:` is, for the methods of the `table`
+/// library. A record, a class, `nil`, `any`, and a name that does not
+/// resolve are `Other`, and take none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Receiver {
+    /// `{T}`, and `{}` before it has an item.
+    Array,
+    /// `{ [K]: V }` with no field of its own.
+    Dictionary,
+    Other,
+}
+
+/// The id of the hover that asks the child for the receiver of the
+/// completion at this place. No editor sends an id of this form.
+pub(crate) fn receiver_id(uri: &str, line: u32, character: u32) -> String {
+    format!("alloy:receiver:{line}:{character}:{uri}")
+}
+
+/// The offset of the last character of the name before the `:` the
+/// caret follows: the `d` of `world:`, and of `self.world:`.
 ///
-/// ponytail: the proxy reads no type here, so a number or a name that
-/// does not resolve gets the list too. Ask the child for the hover of
-/// the receiver if that matters.
-fn table_receiver(source: &str, offset: usize, taken: &[String]) -> bool {
-    after_colon(source, offset) && (taken.is_empty() || taken.iter().any(|t| t == "swap_remove"))
+/// ponytail: `f():` and `xs[1]:` have no name to hover, so they take
+/// no method of the library. Hover the `)` or the `]` if that matters.
+pub(crate) fn receiver_end(source: &str, offset: usize) -> Option<usize> {
+    if !after_colon(source, offset) {
+        return None;
+    }
+
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = source[..offset].trim_end_matches(word).strip_suffix(':')?;
+    let (at, last) = before.char_indices().next_back()?;
+
+    word(last).then_some(at)
+}
+
+/// The type the child's hover of a value writes: the code block holds
+/// `local xs: {number}`, `const xs: {number}`, `type world =
+/// *error-type*`, or the type alone for a field.
+pub(crate) fn hover_type(hover: &str) -> &str {
+    let block = hover.split("```").nth(1).unwrap_or(hover);
+    let block = block.strip_prefix("luau").unwrap_or(block).trim();
+    let written = match block {
+        _ if block.starts_with("local ") || block.starts_with("const ") => {
+            block.split_once(": ").map_or("", |(_, t)| t)
+        }
+
+        _ if block.starts_with("type ") => block.split_once(" = ").map_or("", |(_, t)| t),
+
+        _ => block,
+    };
+
+    written.trim()
+}
+
+/// What a written type is. An alias the file declares reads as the
+/// type it names, `type List = { number }`.
+///
+/// ponytail: an alias another module exports is `Other`, so a value of
+/// it takes no method. Ask the child for the hover of the alias if
+/// that matters.
+pub(crate) fn receiver_of(written: &str, source: &str) -> Receiver {
+    let alias = source.lines().find_map(|line| {
+        let line = line.trim_start();
+        let rest = line.strip_prefix("export ").unwrap_or(line);
+
+        rest.strip_prefix("type ")?
+            .strip_prefix(written)?
+            .trim_start()
+            .strip_prefix('=')
+    });
+    let written = alias.filter(|_| !written.is_empty()).unwrap_or(written);
+    let Some(inner) = written
+        .trim()
+        .strip_prefix('{')
+        .and_then(|t| t.strip_suffix('}'))
+    else {
+        return Receiver::Other;
+    };
+    let inner = inner.trim();
+
+    // A table with a metatable is an object, whatever its items are.
+    if inner.contains("@metatable") {
+        return Receiver::Other;
+    }
+
+    // A `:` outside every bracket names a field or closes an indexer.
+    let (mut depth, mut colon, mut comma, mut last) = (0i32, false, false, ' ');
+
+    for c in inner.chars() {
+        match c {
+            '{' | '(' | '[' | '<' => depth += 1,
+
+            '}' | ')' | ']' => depth -= 1,
+
+            // Not the `>` of `->`.
+            '>' if last != '-' => depth -= 1,
+
+            ':' if depth == 0 => colon = true,
+
+            ',' if depth == 0 => comma = true,
+
+            _ => {}
+        }
+
+        last = c;
+    }
+
+    match (colon, inner.starts_with('[') && !comma) {
+        (false, _) => Receiver::Array,
+
+        (true, true) => Receiver::Dictionary,
+
+        (true, false) => Receiver::Other,
+    }
 }
 
 /// Whether the caret follows the `:` of a method call, and not the `:`
@@ -1531,23 +1657,17 @@ mod tests {
     }
 
     #[test]
-    fn a_colon_on_a_value_with_no_member_takes_the_table_methods() {
-        let none: [String; 0] = [];
-        let array = ["push".to_string(), "swap_remove".to_string()];
-        let set = ["add".to_string(), "has".to_string()];
-        let at = |src: &str, taken: &[String]| table_receiver(src, src.len(), taken);
+    fn a_method_call_colon_is_told_from_a_type_colon() {
+        let at = |src: &str| after_colon(src, src.len());
 
-        assert!(at("xs:", &none));
-        assert!(at("local n = t.items:ins", &none));
-        assert!(at("f():", &none));
-        assert!(at("xs:", &array));
-        // A value with members of its own, and no Array, keeps its list.
-        assert!(!at("seen:", &set));
+        assert!(at("xs:"));
+        assert!(at("local n = t.items:ins"));
+        assert!(at("f():"));
         // A type goes here, and a field, and a cast.
-        assert!(!at("local x:", &none));
-        assert!(!at("local function f(a:", &none));
-        assert!(!at("xs.", &none));
-        assert!(!at("x ::", &none));
-        assert!(!at("c ? a :", &none));
+        assert!(!at("local x:"));
+        assert!(!at("local function f(a:"));
+        assert!(!at("xs."));
+        assert!(!at("x ::"));
+        assert!(!at("c ? a :"));
     }
 }

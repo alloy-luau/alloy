@@ -503,7 +503,8 @@ fn workspace_definitions(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file under a workspace root whose name passes `keep`, outside
-/// the build output, `.git`, `node_modules`, and `target`.
+/// the build output, `node_modules`, `target`, and each dot directory
+/// but `.alloy` and `.ember`.
 fn workspace_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     // The climb stops at the workspace root, so a project never reads
     // the build directory of a sibling under the same parent.
@@ -525,7 +526,12 @@ fn workspace_files(root: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
             let name = entry.file_name().to_string_lossy().into_owned();
 
             if path.is_dir() {
-                if matches!(name.as_str(), ".git" | "node_modules" | "target")
+                // The rule of the shadow scan (`proxy::walk`): a dot
+                // directory holds tooling state. Strata keeps 2,406
+                // copies of its sources under `.claude/worktrees`, and
+                // an `impl` of a stale copy reached the definitions.
+                if matches!(name.as_str(), "node_modules" | "target")
+                    || (name.starts_with('.') && !matches!(name.as_str(), ".alloy" | ".ember"))
                     || out.as_deref() == Some(path.as_path())
                 {
                     continue;

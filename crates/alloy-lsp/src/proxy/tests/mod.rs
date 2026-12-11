@@ -9,4 +9,5 @@ mod namespaces;
 mod navigation;
 mod parallel;
 mod services;
+mod speed;
 mod std_imports;

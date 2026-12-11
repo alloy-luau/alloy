@@ -39,6 +39,9 @@ pub struct Server {
     /// workspace, in order, and `None` when no pass holds them. See
     /// `hold_documents`.
     pub(crate) held: Mutex<Option<Vec<Value>>>,
+    /// How many documents this server compiled. The speed tests read
+    /// it: one key compiles one document, whatever imports it.
+    pub(crate) compiles: std::sync::atomic::AtomicUsize,
 }
 
 impl Server {
@@ -67,6 +70,7 @@ impl Server {
             edited: Mutex::new(HashMap::new()),
             reads,
             held: Mutex::new(None),
+            compiles: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1240,6 +1244,8 @@ impl Server {
                     return true;
                 }
 
+                self.ask_arguments(&uri, &message);
+
                 if let Some(home) = self.signature_home(&uri, &message) {
                     self.forward_request_at(message, Some(m), home);
 
@@ -1342,6 +1348,62 @@ impl Server {
         map_uris_into_mirror(&mut ask, &st);
         drop(st);
         self.to_child(&ask);
+    }
+
+    /// Asks the child for the type of each finished argument of the
+    /// call a signature question is in. The child answers in order, so
+    /// the types are in `State::arguments` when the signature comes
+    /// back, and `signature::bind_generics` reads them.
+    fn ask_arguments(&self, uri: &str, message: &Value) {
+        let Some((line, character)) = position_of_message(message) else {
+            return;
+        };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        st.arguments = None;
+
+        let Some(doc) = st.docs.get(uri) else {
+            return;
+        };
+        let Some(offset) = offset_of(&doc.source, line, character) else {
+            return;
+        };
+        let arguments = signature::finished_arguments(&doc.source, offset);
+        let key = signature::call_key(uri, line, character);
+        let asks: Vec<Value> = arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &(start, end))| {
+                // The hover of the last character names the argument.
+                let (last, _) = doc.source[start..end].char_indices().next_back()?;
+                let (l, c) = position_of(&doc.source, start + last);
+                let mut ask = json!({
+                    "jsonrpc": "2.0",
+                    "id": signature::argument_id(index, &key),
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": { "uri": uri },
+                        "position": { "line": l, "character": c },
+                    },
+                });
+
+                map_into_shadow(ask.get_mut("params")?, doc);
+                map_uris_into_mirror(&mut ask, &st);
+
+                Some(ask)
+            })
+            .collect();
+
+        if asks.is_empty() {
+            return;
+        }
+
+        st.arguments = Some((key, vec![None; arguments.len()]));
+        drop(st);
+
+        for ask in &asks {
+            self.to_child(ask);
+        }
     }
 
     pub(crate) fn forward_request(&self, message: Value, method: Option<&str>) {
@@ -1773,6 +1835,28 @@ impl Server {
                     completion::receiver_of(completion::hover_type(hover), source)
                 });
             st.receiver = Some((id.to_string(), receiver));
+
+            return;
+        }
+
+        // The answer to `ask_arguments`, kept while its question is
+        // the last one asked.
+        if let Some((index, key)) = message
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(signature::argument_of)
+        {
+            let ty = message
+                .pointer("/result/contents/value")
+                .and_then(Value::as_str)
+                .and_then(signature::argument_type);
+
+            if let Some((asked, given)) = &mut st.arguments
+                && asked == key
+                && let Some(slot) = given.get_mut(index)
+            {
+                *slot = ty;
+            }
 
             return;
         }
@@ -2514,6 +2598,21 @@ impl Server {
                             *result = help;
                         }
 
+                        if let Some((line, character)) = position
+                            && let Some(doc) = st.docs.get(uri)
+                            && let Some(offset) = offset_of(&doc.source, line, character)
+                        {
+                            if signature::is_method_call(&doc.source, offset) {
+                                signature::drop_receiver_entry(result);
+                            }
+
+                            if let Some((key, given)) = &st.arguments
+                                && *key == signature::call_key(uri, line, character)
+                            {
+                                signature::bind_generics(result, given);
+                            }
+                        }
+
                         // A label reads the way a hover does: the
                         // return after an arrow.
                         for sig in result
@@ -2932,7 +3031,7 @@ fn parameter_labels_as_offsets(result: &mut Value) {
 
 /// The byte range of each entry of a label's parameter list, split at
 /// the commas outside every bracket. The `>` of a `->` closes nothing.
-fn label_entries(label: &str) -> Vec<(usize, usize)> {
+pub(super) fn label_entries(label: &str) -> Vec<(usize, usize)> {
     let Some(open) = label.find('(') else {
         return Vec::new();
     };

@@ -1317,6 +1317,29 @@ pub(crate) fn a_missing_remote_member_names_the_remote() {
     assert_eq!(d["message"], "TypeError: remote `Damage` has no `nope`");
 }
 
+/// `new` on a function: the child marks one letter of the keyword.
+/// The report covers `new nametag`.
+#[test]
+fn a_report_on_new_covers_the_keyword_and_the_name() {
+    let src = "function nametag()\nend\n\nconst a = new nametag()\n";
+    let (st, uri) = one_file(src);
+    let mut d = json!({
+        "range": { "start": { "line": 3, "character": 10 }, "end": { "line": 3, "character": 11 } },
+        "message": "TypeError: Type '(...any) -> ()' does not have key 'new'",
+    });
+    let raw = d["message"].as_str().unwrap().to_string();
+    alloy_wording(&mut d, &st.docs[uri], None, &[], &raw);
+
+    assert_eq!(
+        d["message"],
+        "TypeError: `new` needs a struct; `nametag` is a (...any) -> ()"
+    );
+    assert_eq!(
+        d["range"],
+        json!({ "start": { "line": 3, "character": 10 }, "end": { "line": 3, "character": 21 } })
+    );
+}
+
 /// A member one edit away from a verb the remote has: the fold cuts
 /// the surface to `Remote`, so the suggestion reads the raw report,
 /// and the quick fix renames the member alone.

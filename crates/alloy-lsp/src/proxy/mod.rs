@@ -24,6 +24,7 @@ mod navigation;
 mod outline;
 mod patterns;
 mod pipes;
+mod signature;
 mod state;
 mod typing;
 

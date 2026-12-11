@@ -604,6 +604,35 @@ fn merge_declared(
 mod tests {
     use super::*;
 
+    /// The scan of a workspace reads no dot directory but `.alloy` and
+    /// `.ember`. One project kept 2,406 stale copies of its sources in
+    /// one, and each start parsed them all.
+    #[test]
+    fn the_workspace_scan_skips_a_dot_directory() {
+        let dir = std::env::temp_dir().join(format!("alloy-scan-dots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for folder in ["src", ".cache/copy", ".ember/pkg", "node_modules/x"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("a.aly"), "print(1)\n").unwrap();
+        }
+
+        let mut found: Vec<PathBuf> = workspace_files(&dir, |name| name.ends_with(".aly"))
+            .into_iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().to_path_buf())
+            .collect();
+        found.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            found,
+            [
+                PathBuf::from(".ember/pkg/a.aly"),
+                PathBuf::from("src/a.aly")
+            ]
+        );
+    }
+
     /// Two `.d.aly` of one file name wrote one compiled copy, and the
     /// second overwrote the first. Each now reaches the child.
     #[test]

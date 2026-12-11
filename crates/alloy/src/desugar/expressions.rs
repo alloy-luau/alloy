@@ -489,6 +489,11 @@ impl<'s> Desugar<'s> {
                     self.check_std_name(*span, name);
                     let std = self.std();
                     self.generate(anchor, &format!("{std}.{name}"));
+                } else if self.is_shuffle_table(*span) {
+                    // The name alone changes, so a report on an
+                    // argument keeps its own columns.
+                    let std = self.std();
+                    self.generate(anchor, std);
                 } else {
                     self.copy_span(*span);
                 }

@@ -4685,6 +4685,29 @@ fn a_type_slot_offers_auto_imports() {
     assert!(found("sysmake").is_none(), "{items:?}");
 }
 
+/// `table.` lists `shuffle` with the flag on, beside the library the
+/// child lists. A local named `table`, a field named `table`, and a
+/// file with the flag off take none.
+#[test]
+fn table_shuffle_completes_after_the_library() {
+    let (mut st, uri) = one_file("table.sh\nmy.table.\n");
+    let library = json!([{ "label": "insert" }]);
+    let label = |st: &State, line: u32, character: u32, result: &Value| {
+        st.table_shuffle_completion(uri, line, character, result)
+            .map(|item| item["label"].as_str().unwrap_or_default().to_string())
+    };
+
+    assert_eq!(label(&st, 0, 8, &library), None, "the flag is off");
+
+    st.fflags = alloy::fflags::FFlags::from_json(&json!({
+        "AlloyExperimentalTableShuffle": "true"
+    }));
+    assert_eq!(label(&st, 0, 8, &library).as_deref(), Some("shuffle"));
+    assert_eq!(label(&st, 0, 6, &library).as_deref(), Some("shuffle"));
+    assert_eq!(label(&st, 0, 8, &json!([{ "label": "own" }])), None);
+    assert_eq!(label(&st, 1, 9, &library), None);
+}
+
 /// After `xs:` the child lists no method for an array, a dictionary, a
 /// record, `nil`, and a name it does not know. Its hover of `xs` tells
 /// them apart, so only a table takes the methods of the library, and a

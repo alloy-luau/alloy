@@ -859,6 +859,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         ext_methods: HashSet::new(),
         table_std: options.fflags.on(&crate::fflags::TABLE_STD_INHERITANCE),
         string_std: options.fflags.on(&crate::fflags::STRING_METHODS),
+        table_shuffle: options.fflags.on(&crate::fflags::TABLE_SHUFFLE),
         ext_statics: HashMap::new(),
         self_type: None,
         ext_primitive: HashMap::new(),
@@ -1868,6 +1869,8 @@ struct Desugar<'s> {
     table_std: bool,
     /// The same for a name of `STRING_METHODS`.
     string_std: bool,
+    /// Whether `table.shuffle` is the std's function.
+    table_shuffle: bool,
     /// Foreign types with statics declared on them: `Vector3.zero()`.
     ext_statics: HashMap<String, HashSet<String>>,
     /// The type an untyped `self` parameter gets while a foreign impl

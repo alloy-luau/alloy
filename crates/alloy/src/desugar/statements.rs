@@ -937,6 +937,7 @@ impl<'s> Desugar<'s> {
             || self.ext_methods.iter().any(|m| text.contains(m.as_str()))
             || (self.table_std && TABLE_METHODS.iter().any(|m| text.contains(m)))
             || (self.string_std && STRING_METHODS.iter().any(|m| text.contains(m)))
+            || (self.table_shuffle && text.contains("shuffle"))
             || self.messages.keys().any(|m| text.contains(m.as_str()))
             || self
                 .ext_statics

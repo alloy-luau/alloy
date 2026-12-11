@@ -125,6 +125,7 @@ return table.freeze({
 	append_checked = core.append_checked,
 	append_to = core.append_to,
 	table_call = core.table_call,
+	shuffle = core.shuffle,
 	string_std = core.string_std,
 	table_std = core.table_std,
 	attribute = core.attribute,

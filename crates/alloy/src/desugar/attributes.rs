@@ -2245,6 +2245,20 @@ impl<'s> Desugar<'s> {
         }
     }
 
+    /// Whether the name at `span` is the `table` of `table.shuffle`,
+    /// which Luau's `table` does not have. The std gives it under
+    /// `AlloyExperimentalTableShuffle`. A local named `table` is the
+    /// file's own.
+    pub(crate) fn is_shuffle_table(&self, span: TokSpan) -> bool {
+        let next = |i: usize| self.toks.get(span.end as usize + i).map(|t| t.text(self.src));
+
+        self.table_shuffle
+            && self.text_of(span) == "table"
+            && next(0) == Some(".")
+            && next(1) == Some("shuffle")
+            && !self.is_local("table")
+    }
+
     pub(crate) fn chain_has_ext(&self, e: &Expr) -> bool {
         if self.ext_methods.is_empty()
             && self.ext_statics.is_empty()

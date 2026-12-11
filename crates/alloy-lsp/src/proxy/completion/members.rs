@@ -118,6 +118,46 @@ impl State {
             .collect()
     }
 
+    /// `shuffle` after `table.`, under `AlloyExperimentalTableShuffle`.
+    /// The std has the function, so the child's list of the library has
+    /// no such name. A local named `table` lists no `insert`, and takes
+    /// no `shuffle`.
+    pub(crate) fn table_shuffle_completion(
+        &self,
+        uri: &str,
+        line: u32,
+        character: u32,
+        result: &Value,
+    ) -> Option<Value> {
+        let doc = self.docs.get(uri)?;
+        let offset = offset_of(&doc.source, line, character)?;
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let head = doc.source[..offset].trim_end_matches(is_word);
+        let before = head.strip_suffix("table.")?;
+        let taken = labels_of(result);
+
+        if before.ends_with(|c: char| is_word(c) || c == '.' || c == ':')
+            || !taken.iter().any(|t| t == "insert")
+            || taken.iter().any(|t| t == "shuffle")
+            || !self.flag_on(uri, &alloy::fflags::TABLE_SHUFFLE)
+        {
+            return None;
+        }
+
+        let mut item = json!({
+            "label": "shuffle",
+            "kind": 3,
+            "detail": "<T>(t: {T}, seed: number?) -> ()",
+            "documentation": {
+                "kind": "markdown",
+                "value": "Puts the items of an array in a random order, in place. The same seed gives the same order on every platform.",
+            },
+        });
+        set_call(&mut item, "shuffle", "<T>(t: {T}, seed: number?) -> ()", self.snippets);
+
+        Some(item)
+    }
+
     /// The hover of a method the `table` library gives a table. The
     /// check artifact types it with no name for the receiver, so the
     /// child prints `(any, number) -> ()`; the list here has the words.

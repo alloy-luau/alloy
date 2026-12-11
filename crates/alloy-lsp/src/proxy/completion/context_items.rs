@@ -866,7 +866,7 @@ impl State {
                             let text = alloy::docs::type_markdown(name)
                                 .or_else(|| keywords::doc(name).map(str::to_string));
                             let mut item = word(name, 7, text, from);
-                            let module = alloy::std_names::module_of(name).unwrap_or_default();
+                            let module = alloy::std_names::home_of(name).unwrap_or_default();
                             item["detail"] = json!(format!("alloy:std:{module}"));
                             items.push(item);
                         }
@@ -1073,7 +1073,7 @@ impl State {
                             let text = alloy::docs::type_markdown(name)
                                 .or_else(|| keywords::doc(name).map(str::to_string));
                             let mut item = word(name, 7, text, from);
-                            let module = alloy::std_names::module_of(name).unwrap_or_default();
+                            let module = alloy::std_names::home_of(name).unwrap_or_default();
                             item["detail"] = json!(format!("alloy:std:{module}"));
                             items.push(item);
                         }
@@ -1930,7 +1930,10 @@ impl State {
                 if let Some(rest) = text.strip_prefix(&std_head)
                     && !rest.contains('/')
                 {
-                    for (module, names) in alloy::std_names::MODULES {
+                    for (module, names) in alloy::std_names::MODULES
+                        .iter()
+                        .chain(alloy::std_names::HOST_MODULES)
+                    {
                         let mut item =
                             word(module, 9, Some(names.join(", ")), start + std_head.len());
                         item["detail"] = json!(format!("{std_head}{module}"));
@@ -1948,6 +1951,7 @@ impl State {
                     .chain(
                         alloy::std_names::MODULES
                             .iter()
+                            .chain(alloy::std_names::HOST_MODULES)
                             .map(|(m, names)| (format!("{std_head}{m}"), names.join(", "))),
                     );
 

@@ -535,6 +535,7 @@ impl State {
             && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text)
         {
             self.ensure_runtime(&out);
+            self.ensure_host(&out, config.target.platform);
             value["aliases"]["alloy"] = serde_json::json!(crate::imports::relative_spec(
                 &self.mirror_path(root),
                 &self.mirror_path(&out.join("alloy"))
@@ -889,7 +890,9 @@ impl State {
                 // instance path, so the runtime would resolve only in a
                 // project that has built one. The ship artifact still
                 // writes the instance path.
-                self.ensure_runtime(&normalize(&root.join(&config.build.out)));
+                let out = normalize(&root.join(&config.build.out));
+                self.ensure_runtime(&out);
+                self.ensure_host(&out, config.target.platform);
                 self.ensure_luau_config(&root, config);
 
                 EmitOptions {

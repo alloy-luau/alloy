@@ -91,6 +91,93 @@ fn a_std_row_names_its_module_and_writes_its_import() {
     assert_eq!(map["detail"], "alloy:std:collections");
 }
 
+/// The names of the host modules are rows too: a value where a name can
+/// begin, a type in a type slot, and the module in an import path. An
+/// import binds each one, so its row writes the import under every
+/// `[std] globals`. The exit drops the rows on a platform with no host.
+#[test]
+fn a_host_name_is_a_row_that_writes_its_import() {
+    use super::super::completion::host_only;
+
+    let child = json!([{ "label": "print", "kind": 3 }]);
+
+    for (st, uri) in [
+        none_file("local x = \n"),
+        super::support::one_file("local x = \n"),
+    ] {
+        let items = st.std_completions(uri, 0, 10, &child);
+        let fs = row(&items, "Fs");
+
+        assert_eq!(
+            fs["detail"],
+            "auto-import: import { Fs } from '@alloy/std/fs'"
+        );
+        assert_eq!(
+            fs["additionalTextEdits"][0]["newText"],
+            "import { Fs } from '@alloy/std/fs'\n"
+        );
+        assert!(host_only(fs), "{fs}");
+        assert!(!host_only(row(&items, "HashMap")));
+
+        for name in ["Process", "Stdio", "System"] {
+            assert!(host_only(row(&items, name)), "{name}");
+        }
+    }
+
+    // A name the file imports is a plain row of its module.
+    let (st, uri) = none_file("import { Fs } from \"@alloy/std/fs\"\nlocal x = \n");
+    let items = st.std_completions(uri, 1, 10, &child);
+    assert_eq!(row(&items, "Fs")["detail"], "alloy:std:fs");
+    assert!(host_only(row(&items, "Fs")));
+
+    // A type slot takes the types.
+    let (st, uri) = none_file("local f: \n");
+    let items = st.std_completions(uri, 0, 9, &child);
+    for name in [
+        "File",
+        "FileInfo",
+        "ProcessOutput",
+        "ProcessOptions",
+        "IoError",
+    ] {
+        assert!(host_only(row(&items, name)), "{name}");
+    }
+    assert!(
+        !items.iter().any(|i| i["label"] == "Fs"),
+        "a value in a type slot"
+    );
+
+    // An import path takes the modules, and an import list the names.
+    for (src, labels) in [
+        (
+            "import { } from \"@alloy/std/\"\n",
+            ["fs", "process", "io", "system"].as_slice(),
+        ),
+        (
+            "import { } from \"@al\"\n",
+            ["@alloy/std/fs", "@alloy/std/system"].as_slice(),
+        ),
+    ] {
+        let at = src.rfind('"').unwrap();
+        let (st, uri) = none_file(src);
+        let ctx = context::detect(src, at).expect("a context");
+        let items = st.context_items(uri, at, &ctx);
+
+        for label in labels {
+            assert!(host_only(row(&items, label)), "{label}");
+        }
+    }
+
+    let src = "import {  } from \"@alloy/std/fs\"\n";
+    let at = src.find("{ ").unwrap() + 2;
+    let (st, uri) = none_file(src);
+    let ctx = context::detect(src, at).expect("a context");
+    let items = st.context_items(uri, at, &ctx);
+    for name in ["Fs", "File", "FileInfo"] {
+        assert_eq!(row(&items, name)["detail"], "alloy:std:fs");
+    }
+}
+
 #[test]
 fn a_derive_name_writes_its_serde_import() {
     let src = "@derive(Eq, Se\nstruct P as\n    x: number\nend\n";

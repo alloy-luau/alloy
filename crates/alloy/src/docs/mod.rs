@@ -84,6 +84,11 @@ const KIND_RULES: &[(&[&str], &str)] = &[
         &["is roblox syntax, and [target] platform is"],
         "TargetError",
     ),
+    // A std module that needs a host, on Roblox or on the plain VM.
+    (
+        &["needs the lune or lute platform, and [target] platform is"],
+        "TargetError",
+    ),
     // A limit of the Luau compiler. The report quotes a name of the
     // module, which could reach any rule below.
     (&["luau cannot compile this module"], "LuauLimit"),
@@ -592,7 +597,10 @@ mod tests {
     /// when a reader copies it.
     #[test]
     fn every_std_lead_example_imports_the_value_it_reads() {
-        for (module, names) in crate::std_names::MODULES {
+        for (module, names) in crate::std_names::MODULES
+            .iter()
+            .chain(crate::std_names::HOST_MODULES)
+        {
             for name in *names {
                 let Some(text) = super::lookup(name) else {
                     continue;
@@ -624,9 +632,18 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("alloy.toml"), crate::config::TEMPLATE).unwrap();
         let config = crate::config::Config::load(&dir.join("alloy.toml")).unwrap();
+        // A name of a host module needs a platform that has a host.
+        let mut hosted = config.clone();
+        hosted.target.platform = crate::config::Platform::Lune;
         let mut failed = Vec::new();
 
         for (key, text) in super::TABLE {
+            let config = match crate::std_names::host_module_of(key) {
+                Some(_) => &hosted,
+
+                None => &config,
+            };
+
             let Some(lead) = text
                 .split("```alloy\n")
                 .nth(1)
@@ -636,7 +653,7 @@ mod tests {
             };
 
             std::fs::write(dir.join("src/example.aly"), lead).unwrap();
-            let report = crate::build::check_project(&dir, &config).unwrap();
+            let report = crate::build::check_project(&dir, config).unwrap();
             let errors: Vec<&str> = report
                 .diagnostics
                 .iter()

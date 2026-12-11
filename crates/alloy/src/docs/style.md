@@ -161,6 +161,8 @@ start_client()
 
 Use `@cfg(roblox)` and the other platform names for code that one platform runs, not a check of `game` when the code runs. The build keeps the code of `[target] platform` and drops the rest.
 
+On `lune` and `lute`, reach files, processes and the terminal through the std: `Fs`, `Process`, `Stdio` and `System` (`alloy doc Fs`). One source then runs on both runtimes, and a failure is a `Result`. A `require` of `@lune/fs` or `@lute/fs` ties the file to one runtime.
+
 ```luau
 -- before
 local function log(line: string)

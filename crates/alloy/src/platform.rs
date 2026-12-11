@@ -23,6 +23,15 @@ pub fn message(form: &str, platform: Platform) -> String {
     )
 }
 
+/// The report for a std module that needs a host, on a platform with
+/// none. `form` is the module path, or a name through the facade.
+pub fn host_message(form: &str, platform: Platform) -> String {
+    format!(
+        "{form} needs the lune or lute platform, and [target] platform is \"{}\"",
+        platform.name()
+    )
+}
+
 /// The attributes only a `remote` takes.
 const REMOTE_ATTRIBUTES: &[&str] = &[
     "unreliable",

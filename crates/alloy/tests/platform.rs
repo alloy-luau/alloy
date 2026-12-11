@@ -442,13 +442,13 @@ fn const_lowers_to_local_for_an_older_luau() {
         .unwrap()
     };
 
-    // The defaults: Roblox and the plain VM parse `const`, Lune 0.10.4
-    // and Lute do not.
+    // The defaults: Roblox, the plain VM and Lute 1.0.0 parse `const`,
+    // and Lune 0.10.4 does not.
     for (platform, keeps) in [
         (Platform::Roblox, true),
         (Platform::Luau, true),
         (Platform::Lune, false),
-        (Platform::Lute, false),
+        (Platform::Lute, true),
     ] {
         let out = on(platform, None);
 
@@ -579,7 +579,7 @@ fn the_luau_release_has_a_default_for_each_platform() {
     assert_eq!(parse("").target.luau(), 728);
     assert_eq!(parse("[target]\nplatform = \"luau\"\n").target.luau(), 728);
     assert_eq!(parse("[target]\nplatform = \"lune\"\n").target.luau(), 694);
-    assert_eq!(parse("[target]\nplatform = \"lute\"\n").target.luau(), 694);
+    assert_eq!(parse("[target]\nplatform = \"lute\"\n").target.luau(), 728);
     assert_eq!(
         parse("[target]\nplatform = \"lune\"\nluau = 730\n")
             .target

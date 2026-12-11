@@ -790,6 +790,13 @@ if task_lib == nil then
 	}
 end
 
+-- The task library of Lute has no `cancel`. A thread that waits there
+-- closes as a coroutine does, and the scheduler lets it go.
+if task_lib.cancel == nil then
+	task_lib = table.clone(task_lib)
+	task_lib.cancel = coroutine.close
+end
+
 local PENDING, RESOLVED, REJECTED, CANCELLED = 0, 1, 2, 3
 
 local function new_future()

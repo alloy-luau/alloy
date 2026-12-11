@@ -425,7 +425,10 @@ impl Server {
                         | "Sink"
                         | "R15Character"
                         | "R6Character"
-                );
+                )
+                // A name of a host module: a file may have a `File` or a
+                // `System` of its own.
+                || alloy::std_names::host_module_of(word).is_some();
 
             // A `:` opens a type far more often than it closes a
             // ternary; the `?` is what makes it the else.

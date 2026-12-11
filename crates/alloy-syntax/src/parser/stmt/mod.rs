@@ -940,7 +940,8 @@ impl<'a> Parser<'a> {
             "declare"
                 if self.options.definitions
                     && (matches!(self.text_at(1), "function" | "class" | "extern")
-                        || self.text_at(2) == ":") =>
+                        || self.text_at(2) == ":"
+                        || self.declare_module_follows()) =>
             {
                 self.declare_stmt(start)
             }
@@ -955,7 +956,8 @@ impl<'a> Parser<'a> {
             "declare"
                 if !self.options.definitions
                     && (matches!(self.text_at(1), "function" | "class" | "extern")
-                        || (self.name_at(1) && self.text_at(2) == ":")) =>
+                        || (self.name_at(1) && self.text_at(2) == ":")
+                        || self.declare_module_follows()) =>
             {
                 let message = "`declare` belongs in a `.d.aly` file; move this declaration there";
                 let offset = self.toks[start].start as usize;

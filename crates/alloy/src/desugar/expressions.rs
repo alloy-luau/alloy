@@ -2062,9 +2062,14 @@ impl<'s> Desugar<'s> {
                 type_args, args, ..
             })) = links.first()
         {
+            // `import("./f", { with = { type = "text" } })` requires
+            // the module the build writes for the file.
+            let typed = self.typed_import_call(args);
             // A plain Luau module and a data file have no export table:
             // the value is what they return.
             let plain = match args {
+                _ if typed.is_some() => true,
+
                 CallArgs::Str(s) => self.is_plain_module(self.text_of(*s)),
 
                 CallArgs::Paren(list) if list.len() == 1 && matches!(list[0], Expr::String(_)) => {
@@ -2075,6 +2080,8 @@ impl<'s> Desugar<'s> {
             };
             // A data path drops its extension, as in `import` statements.
             let a = match args {
+                _ if typed.is_some() => typed.clone().unwrap_or_default(),
+
                 CallArgs::Str(s) => crate::data::strip_literal(self.text_of(*s)),
 
                 CallArgs::Paren(list) if list.len() == 1 && matches!(list[0], Expr::String(_)) => {
@@ -2098,6 +2105,8 @@ impl<'s> Desugar<'s> {
                 format!("({a})")
             };
             let is_static = match args {
+                _ if typed.is_some() => true,
+
                 CallArgs::Str(_) => true,
 
                 CallArgs::Paren(list) => list.len() == 1 && is_static_module(&list[0]),
@@ -2115,6 +2124,17 @@ impl<'s> Desugar<'s> {
                 self.lower_type(&text)
             });
             let value = match plain {
+                // With the analysis flag off the checker reads the
+                // value of a typed import as `any`.
+                true if typed.is_some()
+                    && !self
+                        .options
+                        .fflags
+                        .on(&crate::fflags::IMPORT_ATTRIBUTES_ANALYSIS) =>
+                {
+                    self.any_cast(&format!("require{a}"))
+                }
+
                 true => format!("require{a}"),
 
                 false => {

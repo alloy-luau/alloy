@@ -577,7 +577,30 @@ pub struct Import {
     pub inline: Option<TokSpan>,
     /// The string token of the path.
     pub path: TokSpan,
+    /// The table of `with { type = "text" }` after the path. The token
+    /// before it is the `with`.
+    pub with: Option<Expr>,
     pub span: TokSpan,
+}
+
+/// The string token of `type` in the table of a `with` clause,
+/// `{ type = "text" }`. `None` for a table of any other shape: the
+/// clause takes one key, `type`, and its value is a string.
+pub fn import_type(table: &Expr, src: &str, toks: &[crate::lexer::Tok]) -> Option<TokSpan> {
+    match table {
+        Expr::Table { fields, .. } => match &fields[..] {
+            [
+                TableField::Named {
+                    name,
+                    value: Expr::String(value),
+                },
+            ] if name.text(src, toks) == "type" => Some(*value),
+
+            _ => None,
+        },
+
+        _ => None,
+    }
 }
 
 #[derive(Debug)]
@@ -1078,7 +1101,25 @@ pub struct Declare {
     /// The pattern parameters of every signature the declaration
     /// holds, `{ x, y }: Point`, in source order.
     pub patterns: Vec<Binding>,
+    /// The parts of a `declare module`. Luau has no such declaration,
+    /// so the compiler reads the parts and the emit writes nothing.
+    pub module: Option<Box<DeclareModule>>,
     pub span: TokSpan,
+}
+
+/// `declare module "*.csv" with { type = "csv" } from "@shared/csv"`:
+/// an import type of the project. A body in place of `from` puts a
+/// type on the files the pattern matches.
+#[derive(Debug)]
+pub struct DeclareModule {
+    /// The string token of the pattern.
+    pub pattern: TokSpan,
+    /// The table of the `with` clause.
+    pub with: Expr,
+    /// The string token of the decoder module.
+    pub from: Option<TokSpan>,
+    /// Each member of a body: its name and its type.
+    pub members: Vec<(TokSpan, TokSpan)>,
 }
 
 /// `type X<T> = ...`, `export type ...`, `type function f() ... end`.

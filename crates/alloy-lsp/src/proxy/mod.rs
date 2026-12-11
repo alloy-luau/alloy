@@ -19,6 +19,7 @@ mod dispatch;
 mod documents;
 mod hints;
 mod hover;
+mod import_types;
 mod ingots_bridge;
 mod navigation;
 mod outline;

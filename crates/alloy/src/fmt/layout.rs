@@ -112,7 +112,7 @@ impl<'s> Formatter<'s> {
                         })
             }
 
-            "with" => self.line_has_before(i, "declare"),
+            "with" => self.line_has_before(i, "declare") && !self.names_a_decoder(i),
 
             _ => true,
         }
@@ -1089,6 +1089,12 @@ impl<'s> Formatter<'s> {
             return false;
         }
 
+        // The `with` clause of an import stays on the line of the
+        // path. A comment inside it still ends its line.
+        if self.is_with_clause(open) && !(open..close).any(|k| self.items[k].is_comment()) {
+            return false;
+        }
+
         if magic && self.options.magic_trailing_comma {
             return true;
         }
@@ -1364,6 +1370,9 @@ impl<'s> Formatter<'s> {
     /// A space inside the brackets of the group at `open`, by the options.
     pub(crate) fn inner_space(&self, open: usize) -> bool {
         match self.items[open].text.as_str() {
+            // The `with` clause of an import has one form.
+            "{" if self.is_with_clause(open) => true,
+
             "{" => self.options.space_inside_braces,
             "(" | "?(" => self.options.space_inside_parens,
             // Luau's own list, `@[native]`, keeps the form Luau writes.

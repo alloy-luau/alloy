@@ -886,7 +886,7 @@ impl<'s> Desugar<'s> {
         // `declare class` takes the spelling Luau reads today, and a
         // pattern parameter takes a name.
         if is_declare_class(self.src, self.toks, s)
-            || matches!(s, Stmt::Declare(d) if !d.patterns.is_empty())
+            || matches!(s, Stmt::Declare(d) if !d.patterns.is_empty() || d.module.is_some())
         {
             return true;
         }
@@ -2294,6 +2294,41 @@ impl<'s> Desugar<'s> {
             // declaration beside it stops reaching the checker.
             Stmt::Declare(d) if is_declare_class(self.src, self.toks, stmt) => {
                 self.declare_class(d);
+            }
+
+            // `declare module`: Luau's definitions have no such
+            // statement. The compiler reads it, and its lines stay
+            // blank in the emit.
+            Stmt::Declare(d) if d.module.is_some() => {
+                let (start, end) = (self.byte_start(d.span), self.byte_end(d.span));
+                let head = TokSpan::new(
+                    d.span.start as usize,
+                    d.module.as_ref().map_or(d.span.end, |m| m.with.span().end) as usize,
+                );
+
+                if !self
+                    .options
+                    .fflags
+                    .on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX)
+                {
+                    self.diagnose(
+                        head,
+                        &format!(
+                            "`declare module` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
+                            crate::fflags::IMPORT_ATTRIBUTES_SYNTAX.name
+                        ),
+                    );
+                } else if let Some((_, message)) = self
+                    .options
+                    .declare_problems
+                    .iter()
+                    .find(|(at, _)| *at == start)
+                    .cloned()
+                {
+                    self.diagnose(head, &message);
+                }
+
+                self.blank_lines(start, end);
             }
 
             Stmt::Declare(d) if !d.patterns.is_empty() => {

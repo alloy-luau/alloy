@@ -77,6 +77,12 @@ pub struct Doc {
     /// For each import spec, the types that module exports, as the
     /// compile read them.
     pub import_types: Vec<(String, Vec<String>)>,
+    /// Each import the file reads by a type, as the compile read it.
+    pub file_imports: Vec<alloy::import_types::FileImport>,
+    /// The import types the project declares, and the root a pattern
+    /// of one reads a path from.
+    pub import_declarations: std::sync::Arc<Vec<alloy::import_types::Declared>>,
+    pub project_root: Option<std::path::PathBuf>,
     /// `[std] globals` of the file's project, as the compile read it.
     pub std_globals: alloy::std_names::Globals,
     /// The error that stopped the compile, when one did. The child then
@@ -436,6 +442,9 @@ impl Doc {
             import_aliases: Vec::new(),
             import_sources: Vec::new(),
             import_types: Vec::new(),
+            file_imports: options.file_imports.clone(),
+            import_declarations: options.import_declarations.clone(),
+            project_root: options.project_root.clone(),
             std_globals: options.std_globals.clone(),
             error: None,
             is_alx: options.file_name.ends_with(".alx"),

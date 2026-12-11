@@ -219,6 +219,7 @@ pub fn references(source: &str) -> Vec<crate::ImportRef> {
                     end: (line_start + b) as u32,
                     path: inner.to_string(),
                     runs: true,
+                    with: None,
                 });
             }
 
@@ -742,8 +743,168 @@ pub(crate) fn luau_string(text: &str) -> String {
     out
 }
 
+/// How a built-in import type reads its file: `with { type = "text" }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// UTF-8 text, as a `string`.
+    Text,
+    /// Any file, as a `buffer`.
+    Bytes,
+    /// A document, as its table.
+    Data(Format),
+}
+
+impl Read {
+    /// Every built-in type, as an import writes it.
+    pub const NAMES: [&'static str; 4] = ["text", "bytes", "json", "toml"];
+
+    /// The read a type name stands for, or none for a declared type.
+    pub fn of(ty: &str) -> Option<Read> {
+        match ty {
+            "text" => Some(Read::Text),
+
+            "bytes" => Some(Read::Bytes),
+
+            "json" => Some(Read::Data(Format::Json)),
+
+            "toml" => Some(Read::Data(Format::Toml)),
+
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Read::Text => "text",
+
+            Read::Bytes => "bytes",
+
+            Read::Data(Format::Json) => "json",
+
+            Read::Data(Format::Toml) => "toml",
+        }
+    }
+}
+
+/// A module spec without the extension of its file: `./notes.md` is
+/// `./notes`. The build writes the module of a file under the file's
+/// stem, and a `require` names that stem.
+pub fn stem_spec(spec: &str) -> &str {
+    let name_at = spec.rfind('/').map_or(0, |i| i + 1);
+
+    match spec[name_at..].rfind('.') {
+        // A leading dot is part of the stem: `.env` keeps its name.
+        Some(dot) if dot > 0 => &spec[..name_at + dot],
+
+        _ => spec,
+    }
+}
+
+/// A file as a text import reads it: UTF-8, with no byte order mark,
+/// and each `\r\n` as `\n`. The error is the place of the first byte
+/// that is not UTF-8.
+pub fn read_text(bytes: &[u8]) -> Result<String, usize> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.valid_up_to())?;
+
+    Ok(text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n"))
+}
+
+/// A text as a Luau long string, `[==[` to `]==]`. The level grows
+/// until the text cannot close the string. Luau drops the line break
+/// after the opener, so the first line of the text stays the first.
+pub fn long_string(text: &str) -> String {
+    let mut level = 2;
+
+    // A text that ends in `]=` could close the string one byte early.
+    // The search reads the text with the first byte of the closer.
+    while format!("{text}]").contains(&format!("]{}]", "=".repeat(level))) {
+        level += 1;
+    }
+
+    let eq = "=".repeat(level);
+
+    format!("[{eq}[\n{text}]{eq}]")
+}
+
+/// Bytes as base64, with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+
+        for i in 0..4 {
+            out.push(match i <= chunk.len() {
+                true => ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char,
+
+                false => '=',
+            });
+        }
+    }
+
+    out
+}
+
+/// The call that gives the bytes of a file at run time. The runtime
+/// decodes the text once, into a `buffer`.
+pub fn bytes_call(bytes: &[u8]) -> String {
+    format!("__alloy.from_base64(\"{}\")", base64(bytes))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_string_takes_a_level_the_text_cannot_close() {
+        assert_eq!(super::long_string("a\nb\n"), "[==[\na\nb\n]==]");
+        assert_eq!(super::long_string("x ]==] y"), "[===[\nx ]==] y]===]");
+        // The end of the text and the closer make `]==]` together.
+        assert_eq!(super::long_string("x ]=="), "[===[\nx ]==]===]");
+        assert_eq!(super::long_string("]]"), "[==[\n]]]==]");
+    }
+
+    #[test]
+    fn text_drops_the_mark_and_reads_each_line_end_as_a_line_feed() {
+        assert_eq!(
+            super::read_text(b"\xef\xbb\xbfa\r\nb\n").as_deref(),
+            Ok("a\nb\n")
+        );
+        assert_eq!(super::read_text(b"ab\xff"), Err(2));
+    }
+
+    #[test]
+    fn base64_pads_the_last_group() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"\x00\xff\xfe", "AP/+"),
+        ] {
+            assert_eq!(super::base64(bytes), text);
+        }
+    }
+
+    #[test]
+    fn a_stem_spec_drops_one_extension() {
+        for (spec, stem) in [
+            ("./notes.md", "./notes"),
+            ("../a.b/font.bin", "../a.b/font"),
+            ("./LICENSE", "./LICENSE"),
+            ("./.env", "./.env"),
+            ("./a.tar.gz", "./a.tar"),
+        ] {
+            assert_eq!(super::stem_spec(spec), stem);
+        }
+    }
+
     #[test]
     fn a_literal_reads_as_the_text_it_stands_for() {
         assert_eq!(super::literal_text("'it\\'s'").as_deref(), Some("it's"));

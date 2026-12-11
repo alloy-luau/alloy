@@ -126,7 +126,7 @@ impl State {
 
         let real = uri_to_path(child)
             .and_then(|p| self.real_path(&p))
-            .map(|p| path_to_uri(&data_source_of(p)))
+            .map(|p| path_to_uri(&self.typed_source_of(data_source_of(p))))
             .unwrap_or_else(|| child.to_string());
 
         (real, false)
@@ -181,7 +181,13 @@ impl State {
             let _ = std::fs::write(&target, text);
         }
 
-        if let Some(format) = alloy::data::Format::of_path(real)
+        // An import that reads the file by a type says what its module
+        // holds, a data file included.
+        let typed = self.typed_files.borrow().contains_key(&normalize(real));
+
+        if typed {
+            self.mirror_typed(real, Some(text.as_bytes()));
+        } else if let Some(format) = alloy::data::Format::of_path(real)
             && !alloy::data::is_project_file(real)
         {
             self.mirror_data(real, text, format);
@@ -207,8 +213,9 @@ impl State {
     pub(crate) fn remove_mirror(&self, real: &Path) {
         let _ = std::fs::remove_file(self.mirror_path(real));
 
-        if alloy::data::Format::of_path(real).is_some()
-            && alloy::data::module_beside(real).is_none()
+        if self.typed_module_of(real).is_some()
+            || (alloy::data::Format::of_path(real).is_some()
+                && alloy::data::module_beside(real).is_none())
         {
             let _ = std::fs::remove_file(self.mirror_path(&real.with_extension("luau")));
         }
@@ -245,7 +252,7 @@ impl Server {
         let module = uri_to_path(uri).and_then(|path| {
             st.write_mirror(&path, &text);
 
-            data_module_of(&path)
+            data_module_of(&path).or_else(|| st.typed_module_of(&path))
         });
 
         st.plain.insert(uri.to_string(), text);
@@ -270,17 +277,19 @@ impl Server {
     /// alone leaves the next completion on the document empty.
     pub(crate) fn refresh_dependents(&self, data: &Path) {
         let data = normalize(data);
-        let messages: Vec<Value> = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let messages: Vec<Value> =
+            {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-            st.docs
+                st.docs
                 .iter()
                 .filter_map(|(uri, doc)| {
                     let path = uri_to_path(uri)?;
                     let dir = path.parent()?;
                     let names = alloy::data::references(&doc.source)
                         .iter()
-                        .any(|r| normalize(&imports::lexical(dir, &r.path)) == data);
+                        .any(|r| normalize(&imports::lexical(dir, &r.path)) == data)
+                        || doc.file_imports.iter().any(|f| f.file.as_deref() == Some(&data));
 
                     if !names || !st.child_open.contains(uri) {
                         return None;
@@ -296,7 +305,7 @@ impl Server {
                     }))
                 })
                 .collect()
-        };
+            };
 
         for message in messages {
             self.to_child(&message);
@@ -329,6 +338,7 @@ impl Server {
 
         if let Some(path) = uri_to_path(uri) {
             options = options.imports_for_file(&path, text);
+            self.mirror_imports(uri, &options);
 
             // An import of a file outside the mounts goes by the root
             // alias: the child reads the relative path as a place in
@@ -565,6 +575,32 @@ impl Server {
 
         let wrote = uri_to_path(uri).is_some_and(|path| st.write_mirror(&path, &shadow_text));
 
+        // The import types this `.d.aly` declares. Each document that
+        // reads a file by a type holds them from its last compile.
+        let declares = |d: &Doc| -> Vec<alloy::import_types::Declared> {
+            let own = uri_to_path(uri).map(|p| normalize(&p));
+
+            d.import_declarations
+                .iter()
+                .filter(|x| Some(&x.file) == own.as_ref())
+                .cloned()
+                .collect()
+        };
+        let readers: Vec<String> = match st.docs.get(uri).map(declares) != Some(declares(&doc)) {
+            true => st
+                .docs
+                .iter()
+                .filter(|(other, d)| {
+                    other.as_str() != uri
+                        && (!d.file_imports.is_empty()
+                            || !alloy::data::references(&d.source).is_empty())
+                })
+                .map(|(other, _)| other.clone())
+                .collect(),
+
+            false => Vec::new(),
+        };
+
         doc.inherit_gaps(st.docs.get(uri));
         st.put_doc(uri, doc);
 
@@ -573,6 +609,11 @@ impl Server {
 
         if let Some(message) = message {
             self.to_child(&message);
+        }
+
+        for reader in readers {
+            self.resend_doc(&reader, true);
+            self.publish(&reader);
         }
 
         // The pass after the last keystroke settles the open documents
@@ -1311,7 +1352,7 @@ impl Server {
             for path in &changed {
                 list.push(json!({ "uri": path_to_uri(path), "type": 2 }));
 
-                if let Some(module) = data_module_of(path) {
+                if let Some(module) = data_module_of(path).or_else(|| st.typed_module_of(path)) {
                     list.push(json!({ "uri": path_to_uri(&module), "type": 2 }));
                 }
             }

@@ -2223,6 +2223,63 @@ const deeper = HashMap.new<<string, HashMap<string, Pair<number, string>[]>[]>>(
         assert!(parse_error("print(\n  1, -- first\n  2\n)\n").is_none());
     }
 
+    /// The `with` clause of an import stays on the line of the path,
+    /// with one space inside each brace. A long import breaks its name
+    /// list before `from`, and never inside the clause.
+    #[test]
+    fn a_with_clause_stays_on_the_line_of_the_path() {
+        let src = "import readme from './README.md' with {type='text'}\nimport   font from './font.bin'   with  {  type  =  'bytes'  }\nimport inline banner from './README.md' with { type = 'text' }\nprint(readme, font, banner)\n";
+        let want = "import readme from './README.md' with { type = 'text' }\nimport font from './font.bin' with { type = 'bytes' }\nimport inline banner from './README.md' with { type = 'text' }\nprint(readme, font, banner)\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+
+        let long = "import { a_long_name_one, a_long_name_two, a_long_name_three } from './some/long/path/limits.conf' with { type = 'toml' }\nimport a_default_binding_name_that_runs_on_and_on from './a/long/path/that/runs/on/and/on/and/on/file.md' with { type = 'text' }\nprint(a_long_name_one, a_long_name_two, a_long_name_three, a_default_binding_name_that_runs_on_and_on)\n";
+        let out = fmt(long);
+        assert!(
+            out.starts_with("import {\n  a_long_name_one,\n  a_long_name_two,\n  a_long_name_three,\n} from './some/long/path/limits.conf' with { type = 'toml' }\nimport a_default_binding_name_that_runs_on_and_on from './a/long/path/that/runs/on/and/on/and/on/file.md' with { type = 'text' }\n"),
+            "{out}"
+        );
+        assert_eq!(fmt(&out), out);
+
+        // The braces of the clause keep their spaces, and the clause is
+        // no call under any option.
+        let mut o = FmtConfig::default();
+        o.space_inside_braces = false;
+        o.call_parentheses = CallParentheses::Always;
+        o.prefer_const = false;
+        assert_eq!(
+            format_with(
+                "import readme from './README.md' with {type='text'}\nprint(readme)\n",
+                &o
+            )
+            .unwrap(),
+            "import readme from './README.md' with { type = 'text' }\nprint(readme)\n"
+        );
+    }
+
+    /// The clause moves with its import when the imports sort, and the
+    /// path is the key, not the type.
+    #[test]
+    fn a_with_clause_sorts_with_its_import() {
+        let mut o = FmtConfig::default();
+        o.sort_requires.enabled = true;
+        let src = "import b from './b.md' with { type = 'text' }\nimport a from './a.bin' with { type = 'zzz' }\nprint(a, b)\n";
+        assert_eq!(
+            format_with(src, &o).unwrap(),
+            "import a from './a.bin' with { type = 'zzz' }\nimport b from './b.md' with { type = 'text' }\nprint(a, b)\n"
+        );
+    }
+
+    /// A `declare module` keeps its pattern as a string, with no call
+    /// parentheses, and a body indents its members.
+    #[test]
+    fn a_declare_module_keeps_its_head() {
+        let src = "declare module '*.csv' with {type='csv'} from './shared/csv'\ndeclare module 'src/levels/*.json' with { type = 'json' }\ndefault: Level\n   name: string\nend\n";
+        let want = "declare module '*.csv' with { type = 'csv' } from './shared/csv'\ndeclare module 'src/levels/*.json' with { type = 'json' }\n  default: Level\n  name: string\nend\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want);
+    }
+
     #[test]
     fn tabs_when_asked() {
         let mut o = FmtConfig::default();

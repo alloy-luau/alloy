@@ -20,6 +20,7 @@ pub mod flux;
 pub mod fmt;
 pub mod game_import;
 pub mod impl_blocks;
+pub mod import_types;
 pub mod ingot;
 pub mod jsonc;
 pub mod lint;
@@ -124,6 +125,9 @@ pub struct ImportRef {
     /// Whether the ship artifact keeps the require. A type-only import
     /// and an import in a test require nothing there.
     pub runs: bool,
+    /// The import type a `with` clause names. The build writes the
+    /// module of the file as that type reads it.
+    pub with: Option<String>,
 }
 
 /// A source that could not be lexed or parsed even leniently.
@@ -496,10 +500,33 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
 
         _ => None,
     });
+    // An import with a `with` clause requires the module the build
+    // writes for its file, so it is a data path and no module import.
+    let typed: Vec<ImportRef> = match options.fflags.on(&fflags::IMPORT_ATTRIBUTES_SYNTAX) {
+        true => alloy_syntax::scan::typed_imports(src),
+
+        false => Vec::new(),
+    }
+    .into_iter()
+    .filter(|t| !t.inline)
+    .filter_map(|t| {
+        let ty = t.ty?;
+
+        import_types::own_module(&options.file_imports, &t.spec, &ty).then_some(ImportRef {
+            start: t.start as u32,
+            end: t.end as u32,
+            path: t.spec,
+            runs: true,
+            with: Some(ty),
+        })
+    })
+    .collect();
+    let is_typed = |start: u32| typed.iter().any(|t| t.start == start);
     let imports = desugar::imports_in(&parsed.chunk.block)
         .into_iter()
         // An `import inline` requires no module.
         .filter(|i| i.inline.is_none())
+        .filter(|i| !is_typed(parsed.lexed.toks[i.path.start as usize].start))
         .map(|i| {
             let at = parsed.lexed.toks[i.span.start as usize].start;
             let dropped = rendered
@@ -528,9 +555,13 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
                 end: t.end,
                 path,
                 runs,
+                with: None,
             })
         })
         .collect();
+    let mut data_refs = data::module_references(src);
+    data_refs.retain(|r| !is_typed(r.start));
+    data_refs.extend(typed);
 
     let mut ship = String::from_utf8(ship).expect("blanking keeps UTF-8");
 
@@ -548,7 +579,7 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         lints,
         uses_std: rendered.uses_std,
         imports,
-        data_refs: data::module_references(src),
+        data_refs,
         tests: rendered.tests,
         expected_hits,
         lowered: None,

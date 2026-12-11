@@ -902,6 +902,18 @@ pub const TABLES: &[Table] = &[
                 "false",
                 crate::fflags::STATIC_MEMBERS_ANALYSIS.doc,
             ),
+            key(
+                crate::fflags::IMPORT_ATTRIBUTES_SYNTAX.name,
+                BOOL,
+                "false",
+                crate::fflags::IMPORT_ATTRIBUTES_SYNTAX.doc,
+            ),
+            key(
+                crate::fflags::IMPORT_ATTRIBUTES_ANALYSIS.name,
+                BOOL,
+                "false",
+                crate::fflags::IMPORT_ATTRIBUTES_ANALYSIS.doc,
+            ),
         ],
         open: Some(luau_flag_value),
     },

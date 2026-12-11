@@ -111,6 +111,24 @@ const KIND_RULES: &[(&[&str], &str)] = &[
         ],
         "StructError",
     ),
+    // An import with a `with` clause. A report quotes the path of a
+    // file and the name of a type, which could reach any rule below.
+    (&["is not utf-8 at byte"], "DataError"),
+    (&["`declare module`"], "DeclareError"),
+    (
+        &[
+            "with takes one key, type",
+            "`with` on an import",
+            "is no module. import it with",
+            "no import type \"",
+            "\" reads json, and",
+            "\" reads toml, and",
+            "import gives one value",
+            "an import type reads a file",
+            "a file builds to one module",
+        ],
+        "ImportError",
+    ),
     // Parallel Luau. A report names the author's message and function
     // names, which could reach any rule below, `Result` among them.
     (
@@ -466,6 +484,54 @@ mod tests {
         let message = "`@deprecated` opens `{` and never closes it; write `})` after its arguments";
 
         assert_eq!(super::kind_for(message), "SyntaxError");
+    }
+
+    /// Each report of an import with a `with` clause has the kind its
+    /// RFC gives it. The path and the type a report quotes are the
+    /// author's, and reach no other rule.
+    #[test]
+    fn an_import_type_report_has_its_kind() {
+        for (message, kind) in [
+            (
+                "\"./struct.md\" is no module. Import it with with { type = \"text\" }",
+                "ImportError",
+            ),
+            (
+                "no import type \"csv\"; declare it in a .d.aly: declare module \"*\" with { type = \"csv\" } from \"<decoder>\"",
+                "ImportError",
+            ),
+            ("with takes one key, type", "ImportError"),
+            (
+                "type = \"json\" reads JSON, and limits.toml is TOML",
+                "ImportError",
+            ),
+            (
+                "a text import gives one value; bind it with a bare name",
+                "ImportError",
+            ),
+            (
+                "\"./enum\" is an Alloy module; an import type reads a file",
+                "ImportError",
+            ),
+            (
+                "notes.bin is read as text by ui/help.aly:3 and as bytes here; a file builds to one module",
+                "ImportError",
+            ),
+            (
+                "notes.bin is not UTF-8 at byte 412; import it with with { type = \"bytes\" }",
+                "DataError",
+            ),
+            (
+                "`declare module` takes a pattern with one `*` at most, and \"*/*\" holds 2",
+                "DeclareError",
+            ),
+            (
+                "`with` on an import is not final; set `AlloyExperimentalImportAttributesSyntax = true` under `[fflags]` in alloy.toml to use it",
+                "ImportError",
+            ),
+        ] {
+            assert_eq!(super::kind_for(message), kind, "{message}");
+        }
     }
 
     /// A missing `end` is the parser's report. `export` on line 1 read

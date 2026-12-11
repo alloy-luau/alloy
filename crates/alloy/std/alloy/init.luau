@@ -126,6 +126,7 @@ return table.freeze({
 	append_to = core.append_to,
 	table_call = core.table_call,
 	shuffle = core.shuffle,
+	from_base64 = core.from_base64,
 	string_std = core.string_std,
 	table_std = core.table_std,
 	attribute = core.attribute,

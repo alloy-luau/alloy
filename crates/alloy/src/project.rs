@@ -632,7 +632,7 @@ fn cross_mount(tree: &Tree, source: &Path, from: &Path, path: &str) -> Option<St
 /// where two mounts are no siblings. An alias into a folder that Roblox
 /// copies takes its path here too: see `resolve_alias`.
 pub fn mount_requires(tree: &Tree, source: &Path, text: &str) -> Vec<(String, String)> {
-    crate::modules::import_specs(text)
+    crate::modules::require_specs(text)
         .into_iter()
         .filter_map(|spec| {
             let place = match spec.strip_prefix('@').and_then(|p| p.split_once('/')) {
@@ -666,7 +666,7 @@ pub fn off_tree_requires(tree: &Tree, source: &Path, text: &str) -> Vec<(String,
 
     let dir = source.parent().unwrap_or(Path::new(""));
 
-    crate::modules::import_specs(text)
+    crate::modules::require_specs(text)
         .into_iter()
         .filter_map(|spec| {
             if !spec.starts_with("./") && !spec.starts_with("../") {

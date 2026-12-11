@@ -150,7 +150,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ),
     (
         "topic:table-shuffle",
-        "**`table.shuffle`**\n\n```\ntable.shuffle(cards)\n```\nPuts the items of an array in a random order, in place, with one Fisher-Yates pass. It returns nothing.\n\n```\nlocal cards = { 1, 2, 3, 4, 5, 6, 7, 8 }\n\ntable.shuffle(cards)\ntable.shuffle(cards, 42)\n```\n\nThe second argument is a seed. The same seed gives the same order on every platform, so a server and a client can build one permutation from one number. With no seed the order comes from `math.random`.\n\nLuau's `table` library has no `shuffle`, so the emit writes `__alloy.shuffle(cards)`. A local named `table` keeps its own `shuffle`.\n\nNot final: the `AlloyExperimentalTableShuffle` flag under `[fflags]` in alloy.toml turns it on.",
+        "**`table.shuffle`**\n\n```\ntable.shuffle(cards)\n```\nPuts the items of an array in a random order, in place, with one Fisher-Yates pass. It returns nothing.\n\n```\nlocal cards = { 1, 2, 3, 4, 5, 6, 7, 8 }\n\ntable.shuffle(cards)\ntable.shuffle(cards, 42)\n```\n\nThe second argument is a seed. The same seed gives the same order on every platform, so a server and a client can build one permutation from one number. With no seed the order comes from `math.random`.\n\nLuau's `table` library has no `shuffle`, so the emit writes `__alloy.shuffle(cards)`. A local named `table` keeps its own `shuffle`.\n\nWith `AlloyExperimentalTableStdInheritance` on too, a table has it as a method: `cards:shuffle()` and `cards:shuffle(42)`.\n\nNot final: the `AlloyExperimentalTableShuffle` flag under `[fflags]` in alloy.toml turns it on.",
     ),
     (
         "topic:string-methods",

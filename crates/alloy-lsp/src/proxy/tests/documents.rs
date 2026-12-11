@@ -949,62 +949,6 @@ fn the_mirror_depth_follows_the_deepest_dependency() {
     assert_eq!(mirror_above(Some(&dir)), 4);
 }
 
-/// The shadow pass opens a file after the files it imports, through
-/// an alias and a barrel too. In path order `server/Plot` comes before
-/// `shared/index`, and the child keeps the require it could not resolve
-/// then: every type Plot imports reads as `unknown` until Plot changes.
-#[test]
-fn the_shadow_pass_opens_a_file_after_its_imports() {
-    let dir = alias_root(
-        "pass-order",
-        &[
-            (
-                "alloy.toml",
-                "[build]\nin = \"src\"\nout = \"build\"\n\n[mount]\nshared = [\"src/shared\", \"@game/ReplicatedStorage/Shared\"]\n",
-            ),
-            (
-                "src/server/Plot.aly",
-                "import { CropKind } from \"@shared/index\"\nexport function plant(kind: CropKind) end\n",
-            ),
-            (
-                "src/server/Probe.aly",
-                "import * as Plot from \"./Plot\"\nPlot.plant(\"Wheat\")\n",
-            ),
-            (
-                "src/shared/index.aly",
-                "export { CropKind } from \"./crops/Crops\"\n",
-            ),
-            (
-                "src/shared/crops/Crops.aly",
-                "export type CropKind = \"Wheat\" | \"Carrot\"\n",
-            ),
-        ],
-    );
-    let mut files = Vec::new();
-    walk(&dir, None, &mut files, &mut Vec::new());
-    files.sort();
-    let order: Vec<String> = dependencies_first(files)
-        .iter()
-        .map(|p| {
-            p.strip_prefix(normalize(&dir))
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/")
-        })
-        .collect();
-    let _ = std::fs::remove_dir_all(&dir);
-
-    assert_eq!(
-        order,
-        [
-            "src/shared/crops/Crops.aly",
-            "src/shared/index.aly",
-            "src/server/Plot.aly",
-            "src/server/Probe.aly",
-        ]
-    );
-}
-
 /// The file poll watches the `[build] in` of every project the root's
 /// sources import into, so a dependency saved outside the editor
 /// reaches the next tick.
@@ -1550,4 +1494,86 @@ fn a_type_import_through_an_alias_that_closes_a_cycle_requires_nothing() {
 
     let first = controls.lines().next().unwrap_or_default();
     assert!(first.contains("type GunProvider = any"), "{controls}");
+}
+
+/// The child opens the shadows the editor holds, as luau-lsp opens the
+/// editor's documents. Any other shadow is a file of the mirror: the
+/// child hears that it changed and reads it when a require names it.
+/// With every shadow open, one keystroke in a module of whrp that 17
+/// files import made the child check each of them, for 3 s.
+#[test]
+fn the_child_opens_what_the_editor_holds() {
+    let (mut st, uri) = one_file("print(1)\n");
+    let method = |m: Option<Value>| m.map(|m| m["method"].as_str().unwrap_or_default().to_string());
+
+    // A shadow the pass wrote, with no editor behind it.
+    assert_eq!(
+        method(st.child_message(uri, 0, "print(1)\n", true)).as_deref(),
+        Some("workspace/didChangeWatchedFiles")
+    );
+    assert_eq!(method(st.child_message(uri, 0, "print(1)\n", false)), None);
+    assert!(st.child_open.is_empty());
+
+    // The editor opens it: one `didOpen`, then changes.
+    st.editor_open.insert(uri.to_string());
+    assert_eq!(
+        method(st.child_message(uri, 1, "print(1)\n", false)).as_deref(),
+        Some("textDocument/didOpen")
+    );
+    assert_eq!(
+        method(st.child_message(uri, 2, "print(2)\n", true)).as_deref(),
+        Some("textDocument/didChange")
+    );
+
+    // A pass under way keeps its file notices for one message.
+    let (mut st, uri) = one_file("print(1)\n");
+    st.passing = true;
+    assert_eq!(method(st.child_message(uri, 0, "print(1)\n", true)), None);
+    assert_eq!(st.filed, [st.child_uri(uri)]);
+    assert_eq!(files_changed(&st.filed)["params"]["changes"][0]["type"], 2);
+}
+
+/// The child's own pass over the files that require a changed one is
+/// off: `refresh_importers` does it for the open documents, after the
+/// last keystroke. Its workspace reports are off too, whatever the
+/// editor's `luau-lsp.diagnostics.workspace` says: with them on the
+/// child pushed no report for any file.
+#[test]
+fn the_child_runs_no_pass_of_its_own_over_the_workspace() {
+    let (mut st, _) = one_file("print(1)\n");
+    st.settings = json!({ "diagnostics": { "workspace": true, "includeDependents": true } });
+    let diagnostics = &st.child_settings()["diagnostics"];
+
+    assert_eq!(diagnostics["includeDependents"], false);
+    assert_eq!(diagnostics["workspace"], false);
+}
+
+/// The names a module passes on are remembered between completions,
+/// and a document with another export list drops them.
+#[test]
+fn the_passed_on_names_follow_the_documents() {
+    let (mut st, uri) = one_file("print(1)\n");
+    *st.passed_on.borrow_mut() = Some(Arc::new(Vec::new()));
+
+    let doc = |src: &str| {
+        Doc::new(
+            src.to_string(),
+            2,
+            &EmitOptions::default(),
+            &alloy::luaux::Config::default(),
+            None,
+        )
+    };
+
+    // The same exports: the answer stands.
+    st.put_doc(uri, doc("print(2)\n"));
+    assert!(st.passed_on.borrow().is_some());
+
+    // A new export changes what a link file passes on.
+    st.put_doc(uri, doc("export function f() end\n"));
+    assert!(st.passed_on.borrow().is_none());
+
+    *st.passed_on.borrow_mut() = Some(Arc::new(Vec::new()));
+    st.put_doc(uri, doc("export { a } from './a'\n"));
+    assert!(st.passed_on.borrow().is_none());
 }

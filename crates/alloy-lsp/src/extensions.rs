@@ -12,17 +12,18 @@ use alloy::extensions::Extension;
 
 use crate::log;
 
-/// Every extension declared in the given files.
+/// Every extension declared in the given files. The server answers no
+/// request until this ends, so it reads on every core: the 1,259
+/// sources of Strata took 1.8 s on one.
 pub fn collect(files: &[PathBuf]) -> Vec<Extension> {
-    let mut out = Vec::new();
-
-    for path in files {
-        if let Ok(source) = std::fs::read_to_string(path) {
-            out.extend(alloy::extensions::collect(&source));
-        }
-    }
-
-    out
+    alloy::build::par_map(files, |path| {
+        std::fs::read_to_string(path)
+            .map(|source| alloy::extensions::collect(&source))
+            .unwrap_or_default()
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The cache directory of one workspace. It carries the root, so the

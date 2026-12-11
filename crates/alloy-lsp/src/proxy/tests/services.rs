@@ -410,6 +410,7 @@ pub(crate) fn the_auto_import_pass_drops_a_store_module() {
             "label": name,
             "kind": 9,
             "detail": instance,
+            "labelDetails": { "description": instance },
             "documentation": { "kind": "markdown", "value": format!(
                 "```luau\nlocal ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\n\
                  local {name} = require({instance})\n\n```\n\n{path}"
@@ -447,6 +448,124 @@ pub(crate) fn the_auto_import_pass_drops_a_store_module() {
     assert_eq!(
         items[0]["additionalTextEdits"][0]["newText"],
         "import vide from '@pkg/vide'\n"
+    );
+    // The row names the module by the spec the import writes, not by
+    // its place in the DataModel, and shows the import, not a require.
+    assert_eq!(items[0]["labelDetails"]["description"], "@pkg/vide");
+    assert_eq!(
+        items[0]["documentation"]["value"],
+        "```alloy\nimport vide from '@pkg/vide'\n```"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The child offers a module by its name. The row of an Alloy module
+/// writes the import that binds something there: the bare name for an
+/// `export default`, the export of the module's own name in braces,
+/// and the whole module under `* as` for the rest. Each one wrote
+/// `import world from`, and `world.aly` has no default (whrp).
+#[test]
+pub(crate) fn a_module_row_writes_the_import_the_module_takes() {
+    let dir = std::env::temp_dir().join(format!("alloy-module-row-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/core")).expect("temp dir");
+    std::fs::write(
+        dir.join("alloy.toml"),
+        "[build]\nin = \"src\"\nout = \"out\"\n\n\
+         [mount]\ncore = [\"src/core\", \"@game/ReplicatedStorage/Core\"]\n",
+    )
+    .expect("toml");
+
+    let mut st = State {
+        root: Some(dir.clone()),
+        mirror: dir.join("mirror"),
+        snippets: true,
+        ..State::default()
+    };
+    let main = dir.join("src/main.aly");
+    let mut put = |path: PathBuf, src: &str| {
+        std::fs::write(&path, src).expect("source");
+        let options = EmitOptions {
+            file_name: path.to_string_lossy().into_owned(),
+            ..EmitOptions::default()
+        };
+        st.docs.insert(
+            path_to_uri(&path),
+            Doc::new(
+                src.to_string(),
+                1,
+                &options,
+                &alloy::luaux::Config::default(),
+                None,
+            ),
+        );
+    };
+    put(main.clone(), "print(1)\n");
+    put(dir.join("src/core/world.aly"), "export const world = {}\n");
+    put(
+        dir.join("src/core/components.aly"),
+        "const a = {}\nexport default { ...a }\n",
+    );
+    put(
+        dir.join("src/core/guns.aly"),
+        "export function join() end\n",
+    );
+
+    let uri = path_to_uri(&main);
+    let row = |name: &str| {
+        let instance = format!("ReplicatedStorage.Core.{name}");
+
+        json!({
+            "label": name,
+            "kind": 9,
+            "detail": instance,
+            "documentation": { "kind": "markdown", "value": format!(
+                "```luau\nlocal {name} = require({instance})\n\n```\n\ngame/ReplicatedStorage/Core/{name}"
+            ) },
+            "additionalTextEdits": [{
+                "newText": format!("local {name} = require({instance})\n"),
+                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            }],
+        })
+    };
+    let written = |st: &State, rows: Value| -> Vec<String> {
+        let mut result = rows;
+        st.rewrite_child_auto_imports(&uri, &mut result);
+
+        result
+            .as_array()
+            .expect("the rows")
+            .iter()
+            .map(|item| {
+                item["additionalTextEdits"][0]["newText"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        written(&st, json!([row("world"), row("components"), row("guns")])),
+        [
+            "import { world } from '@core/world'",
+            "import components from '@core/components'",
+            "import * as guns from '@core/guns'",
+        ]
+    );
+
+    // The proxy offers the export itself with the same line. One row
+    // of the two stays.
+    let own = json!({
+        "label": "world",
+        "detail": "auto-import: import { world } from '@core/world'",
+        "additionalTextEdits": [{ "newText": "import { world } from '@core/world'\n" }],
+    });
+    assert_eq!(
+        written(&st, json!([row("world"), own])),
+        ["import { world } from '@core/world'"]
     );
 
     let _ = std::fs::remove_dir_all(&dir);

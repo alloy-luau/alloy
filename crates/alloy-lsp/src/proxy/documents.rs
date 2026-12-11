@@ -167,14 +167,17 @@ impl State {
 
     /// Writes a mirror file, creating its directories. A data file also
     /// writes the module the build makes of it, `x.json` as `x.luau`.
-    pub(crate) fn write_mirror(&self, real: &Path, text: &str) {
+    /// Returns whether the file changed.
+    pub(crate) fn write_mirror(&self, real: &Path, text: &str) -> bool {
         let target = self.mirror_path(real);
 
         if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
 
-        if std::fs::read_to_string(&target).ok().as_deref() != Some(text) {
+        let wrote = std::fs::read_to_string(&target).ok().as_deref() != Some(text);
+
+        if wrote {
             let _ = std::fs::write(&target, text);
         }
 
@@ -183,6 +186,8 @@ impl State {
         {
             self.mirror_data(real, text, format);
         }
+
+        wrote
     }
 
     /// The module of a data file, into the mirror. A module of the same
@@ -277,7 +282,7 @@ impl Server {
                         .iter()
                         .any(|r| normalize(&imports::lexical(dir, &r.path)) == data);
 
-                    if !names || !child_sees(uri) {
+                    if !names || !st.child_open.contains(uri) {
                         return None;
                     }
 
@@ -355,9 +360,8 @@ impl Server {
         let (options, jsx, ingots) = self.compile_options(uri, &text);
         let mut doc = Doc::new(text, version, &options, &jsx, ingots.as_deref());
         let fresh_exports = export_surface(&doc);
-        let (shadow, existed) = {
+        let message = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let shadow = st.child_uri(uri);
 
             // The editor's buffer wins over the disk. The workspace
             // pass reads a file the editor opened while the pass ran,
@@ -372,52 +376,26 @@ impl Server {
                 st.editor_open.insert(uri.to_string());
             }
 
+            let mut wrote = false;
+
             if let Some(path) = uri_to_path(uri) {
                 // The reader's text stands in front of the disk: a
                 // file that imports this one reads what the editor
                 // holds, not the last save.
                 alloy::modules::set_open_source(&path, Some(&doc.source));
-                st.write_mirror(&path, &doc.shadow);
+                wrote = st.write_mirror(&path, &doc.shadow);
             }
 
-            let existed = st.docs.contains_key(uri);
-            st.shadows.insert(shadow.clone(), uri.to_string());
+            let shadow = st.child_uri(uri);
+            st.shadows.insert(shadow, uri.to_string());
             doc.inherit_gaps(st.docs.get(uri));
-            st.docs.insert(uri.to_string(), doc);
+            let message = st.child_message(uri, doc.version, &doc.shadow, wrote);
+            st.put_doc(uri, doc);
 
-            (shadow, existed)
+            message
         };
 
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let doc = &st.docs[uri];
-
-        let message = if existed {
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": shadow, "version": doc.version },
-                    "contentChanges": [{ "text": doc.shadow }]
-                }
-            })
-        } else {
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didOpen",
-                "params": {
-                    "textDocument": {
-                        "uri": shadow,
-                        "languageId": "luau",
-                        "version": doc.version,
-                        "text": doc.shadow
-                    }
-                }
-            })
-        };
-
-        drop(st);
-
-        if child_sees(uri) {
+        if let Some(message) = message {
             self.to_child(&message);
         }
 
@@ -427,7 +405,7 @@ impl Server {
             && had_exports != fresh_exports
             && let Some(path) = uri_to_path(uri)
         {
-            self.refresh_importers(&[path]);
+            self.refresh_importers(&[path], true);
         }
 
         self.publish(uri);
@@ -440,49 +418,81 @@ impl Server {
     /// The child keeps what it read of a module until a document that
     /// requires it changes, so a stale shadow sent again teaches it
     /// nothing. The compile is what makes the text new.
-    pub(crate) fn resend_doc(&self, uri: &str) {
+    ///
+    /// `force` sends a shadow that did not change too, so the child
+    /// checks the document against a module it read again. Without it
+    /// a shadow with the same text stays put. Returns whether the
+    /// child took a change to a document it holds open.
+    pub(crate) fn resend_doc(&self, uri: &str, force: bool) -> bool {
         let Some((source, version)) = ({
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
             st.docs.get(uri).map(|d| (d.source.clone(), d.version))
         }) else {
-            return;
+            return false;
         };
         let (options, jsx, ingots) = self.compile_options(uri, &source);
         let mut fresh = Doc::new(source.clone(), version, &options, &jsx, ingots.as_deref());
-        let message = {
+        let (message, held) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let shadow = st.child_uri(uri);
 
             // The editor typed while this compile ran: its own
             // recompile is the one to keep.
-            if st
+            let Some(old) = st
                 .docs
                 .get(uri)
-                .is_some_and(|d| d.source != source || d.version != version)
-            {
-                return;
-            }
+                .filter(|d| d.source == source && d.version == version)
+            else {
+                return false;
+            };
 
+            let same = old.shadow == fresh.shadow;
             let text = fresh.shadow.clone();
             fresh.inherit_gaps(st.docs.get(uri));
-            st.docs.insert(uri.to_string(), fresh);
+            st.put_doc(uri, fresh);
 
-            if let Some(path) = uri_to_path(uri) {
-                st.write_mirror(&path, &text);
+            let wrote = uri_to_path(uri).is_some_and(|path| st.write_mirror(&path, &text));
+            let held = st.child_open.contains(uri);
+
+            if same && !force && held {
+                return false;
             }
 
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": shadow, "version": version },
-                    "contentChanges": [{ "text": text }]
-                }
-            })
+            // A forced send reaches a shadow the child does not hold
+            // too: the child may have read it before the module it
+            // requires was there.
+            (st.child_message(uri, version, &text, wrote || force), held)
         };
 
-        if child_sees(uri) {
+        if let Some(message) = message {
+            self.to_child(&message);
+        }
+
+        held
+    }
+
+    /// Sends these shadows again as they stand, where the child holds
+    /// one open. It then checks each against the modules it read again.
+    pub(crate) fn nudge(&self, uris: &[String]) {
+        let messages: Vec<Value> = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let open: Vec<(&String, i64, String)> = uris
+                .iter()
+                .filter(|uri| st.child_open.contains(*uri))
+                .filter_map(|uri| {
+                    let doc = st.docs.get(uri)?;
+
+                    Some((uri, doc.version, doc.shadow.clone()))
+                })
+                .collect();
+
+            open.into_iter()
+                .filter_map(|(uri, version, text)| st.child_message(uri, version, &text, false))
+                .collect()
+        };
+
+        for message in messages {
+            self.wait_for_requests();
             self.to_child(&message);
         }
     }
@@ -542,7 +552,6 @@ impl Server {
         let shadow_text = doc.shadow.clone();
 
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let shadow = st.child_uri(uri);
 
         // The project's `impl` index holds this file's blocks, so the
         // next compile of any file reads them again.
@@ -550,31 +559,25 @@ impl Server {
             st.project.borrow_mut().take();
         }
 
-        if let Some(path) = uri_to_path(uri) {
-            st.write_mirror(&path, &shadow_text);
-        }
+        let wrote = uri_to_path(uri).is_some_and(|path| st.write_mirror(&path, &shadow_text));
 
         doc.inherit_gaps(st.docs.get(uri));
-        st.docs.insert(uri.to_string(), doc);
+        st.put_doc(uri, doc);
 
-        let message = json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didChange",
-            "params": {
-                "textDocument": { "uri": shadow, "version": version },
-                "contentChanges": [{ "text": shadow_text }]
-            }
-        });
+        let message = st.child_message(uri, version, &shadow_text, wrote);
         drop(st);
 
-        if child_sees(uri) {
+        if let Some(message) = message {
             self.to_child(&message);
         }
 
+        // The pass after the last keystroke settles the open documents
+        // (`schedule_import_refresh`); one for each letter of a new
+        // export would check them for each letter.
         if had_exports != fresh_exports
             && let Some(path) = uri_to_path(uri)
         {
-            self.refresh_importers(&[path]);
+            self.refresh_importers(&[path], false);
         }
 
         // An `impl` here declares methods on a struct another file
@@ -605,7 +608,7 @@ impl Server {
             }
 
             self.wait_for_requests();
-            self.resend_doc(&uri);
+            self.resend_doc(&uri, true);
             self.publish(&uri);
         }
     }
@@ -613,6 +616,7 @@ impl Server {
     pub(crate) fn close_shadow(&self, uri: &str) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let existed = st.docs.remove(uri).is_some();
+        st.passed_on.borrow_mut().take();
         let shadow = st.child_uri(uri);
         st.shadows.remove(&shadow);
         st.child_diagnostics.remove(uri);
@@ -622,6 +626,7 @@ impl Server {
         // that path again would get no shadow: the pass reads the set
         // and leaves a file the editor holds to the editor.
         st.editor_open.remove(uri);
+        let held = st.child_open.remove(uri);
 
         if let Some(path) = uri_to_path(uri) {
             // The file is gone, and so is the text the editor held.
@@ -635,11 +640,20 @@ impl Server {
             return;
         }
 
-        self.to_child(&json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didClose",
-            "params": { "textDocument": { "uri": shadow } }
-        }));
+        // A shadow the child does not hold is a file it may have read.
+        self.to_child(&match held {
+            true => json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didClose",
+                "params": { "textDocument": { "uri": shadow } }
+            }),
+
+            false => json!({
+                "jsonrpc": "2.0",
+                "method": "workspace/didChangeWatchedFiles",
+                "params": { "changes": [{ "uri": shadow, "type": 3 }] }
+            }),
+        });
         self.to_client(&json!({
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
@@ -655,7 +669,7 @@ impl Server {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .forget_disk();
-            self.refresh_importers(&[path]);
+            self.refresh_importers(&[path], true);
         }
     }
 
@@ -833,56 +847,62 @@ impl Server {
     }
 
     /// A shadow for every source of the project. The pass compiles each
-    /// file, so it runs off the request thread.
+    /// file, so it runs off the request thread, and on every core:
+    /// whrp, 134 sources, took 3.7 s on one and takes 1.2 s.
+    ///
+    /// The shadows are files of the mirror. The child opens the ones
+    /// the editor holds (`State::child_message`), and gets them when
+    /// the pass ends (`hold_documents`). It once opened every shadow,
+    /// at the pace of one thread: fed faster, it spent 1.2 s on each
+    /// `didOpen` on Strata.
     pub(crate) fn open_shadows(&self, files: Vec<PathBuf>) {
+        /// Releases the held documents when the pass ends, a panic of
+        /// one of its threads included: the child would get no
+        /// document for the rest of the session.
+        struct Release<'a>(&'a Server);
+
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.release_documents();
+            }
+        }
+
         let shadows = std::time::Instant::now();
 
         // One pass at a time, the way `open_mirror` holds it.
         let _pass = self.scan.lock().unwrap_or_else(|e| e.into_inner());
-        let held_before = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .editor_open
-            .clone();
+        self.hold_documents();
+        let _release = Release(self);
+        // The longest compile first: the pass is as long as its slowest
+        // thread, and a file of 836 ms that started last set the 1.3 s
+        // of whrp. No file waits for another one. Each reads its
+        // imports as text, and the child gets nothing until the end.
+        let mut files = files;
+        files.sort_by_cached_key(|path| {
+            std::cmp::Reverse(std::fs::metadata(path).map_or(0, |m| m.len()))
+        });
 
-        for path in dependencies_first(files) {
-            if self.stopping.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
+        // Each thread reads the disk through the table of the pass.
+        alloy::build::par_map(&files, |path| {
+            self.reading(|| {
+                if self.stopping.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
 
-            self.wait_for_requests();
-            let uri = path_to_uri(&path);
-            let already = self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .docs
-                .contains_key(&uri);
+                self.wait_for_requests();
+                let uri = path_to_uri(path);
+                let already = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .docs
+                    .contains_key(&uri);
 
-            if already {
-                continue;
-            }
-
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                self.open_doc(&uri, text, 0, false);
-            }
-        }
-
-        // The child checked a file the editor opened during the pass
-        // against a mirror that still lacked some shadows. The mirror
-        // is whole now, so the child checks it again.
-        let opened: Vec<String> = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-
-            st.editor_open.difference(&held_before).cloned().collect()
-        };
-
-        for uri in opened {
-            self.wait_for_requests();
-            self.resend_doc(&uri);
-            self.publish(&uri);
-        }
+                if !already && let Ok(text) = std::fs::read_to_string(path) {
+                    self.open_doc(&uri, text, 0, false);
+                }
+            })
+        });
 
         log::took("workspace shadows opened", shadows);
     }
@@ -1087,7 +1107,7 @@ impl Server {
 
         for uri in open {
             self.wait_for_requests();
-            self.resend_doc(&uri);
+            self.resend_doc(&uri, true);
             self.publish(&uri);
         }
     }
@@ -1307,7 +1327,7 @@ impl Server {
         let mut touched = changed;
         touched.extend(fresh);
         touched.extend(stale.iter().filter_map(|(uri, _)| uri_to_path(uri)));
-        self.refresh_importers(&touched);
+        self.refresh_importers(&touched, true);
     }
 
     /// Resends every document whose imports name one of these files, so
@@ -1317,7 +1337,45 @@ impl Server {
     /// The match reads the module path a spec names, not the file the
     /// spec finds on disk. A deleted file finds nothing, and its
     /// importers are the documents that have to hear about it.
-    pub(crate) fn refresh_importers(&self, changed: &[PathBuf]) {
+    ///
+    /// `settle` also sends again each open document that requires one
+    /// of the files through any number of others, so its reports follow
+    /// the change. The child does no such pass (`State::child_settings`).
+    pub(crate) fn refresh_importers(&self, changed: &[PathBuf], settle: bool) {
+        use std::hash::{Hash, Hasher};
+
+        // An importer reads a module as the editor holds it, and its
+        // import checks read the file. A pass for a module that is the
+        // same in both places as at the last pass compiles each
+        // importer to the document it has: a save with no edit, and
+        // the file event the editor sends after each save.
+        let moved = {
+            let on_disk: Vec<Option<Vec<u8>>> = changed
+                .iter()
+                .map(|path| std::fs::read(path).ok())
+                .collect();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            // Every module is noted, so no test that stops at the
+            // first one.
+            let each: Vec<bool> = changed
+                .iter()
+                .zip(on_disk)
+                .map(|(path, on_disk)| {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    on_disk.hash(&mut hasher);
+                    st.docs
+                        .get(&path_to_uri(path))
+                        .map(|doc| &doc.source)
+                        .hash(&mut hasher);
+                    let text = hasher.finish();
+                    let module = imports::module_path(&normalize(path));
+
+                    st.read_by_importers.insert(module, text) != Some(text)
+                })
+                .collect();
+
+            each.contains(&true)
+        };
         let changed: Vec<PathBuf> = changed
             .iter()
             .map(|p| imports::module_path(&normalize(p)))
@@ -1342,27 +1400,78 @@ impl Server {
                 (uri, specs)
             })
             .collect();
-        let importers: Vec<String> = {
+        // Each document with the modules its imports name, and whether
+        // the child heard of every changed file as a document it holds.
+        let (requires, told): (Vec<(String, PathBuf, Vec<PathBuf>)>, bool) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-
-            specs
+            let requires = specs
                 .into_iter()
-                .filter(|(uri, specs)| {
-                    specs.iter().any(|spec| {
-                        st.resolve_spec(uri, spec).is_some_and(|target| {
-                            changed.contains(&imports::module_path(&normalize(&target)))
-                        })
-                    })
-                })
-                .map(|(uri, _)| uri)
-                .collect()
-        };
+                .filter_map(|(uri, specs)| {
+                    let own = imports::module_path(&normalize(&uri_to_path(&uri)?));
+                    let targets = specs
+                        .iter()
+                        .filter_map(|spec| st.resolve_spec(&uri, spec))
+                        .map(|target| imports::module_path(&normalize(&target)))
+                        .collect();
 
-        for uri in importers {
-            self.wait_for_requests();
-            self.resend_doc(&uri);
-            self.publish(&uri);
+                    Some((uri, own, targets))
+                })
+                .collect();
+            let held: Vec<PathBuf> = st
+                .child_open
+                .iter()
+                .filter_map(|uri| uri_to_path(uri))
+                .map(|path| imports::module_path(&normalize(&path)))
+                .collect();
+
+            (requires, changed.iter().all(|module| held.contains(module)))
+        };
+        // With nothing moved, the importers hold what a compile would
+        // give them. A module the child does not hold open still gets
+        // its importers sent again: the child reads it then.
+        let importers: Vec<&String> = requires
+            .iter()
+            .filter(|_| moved || !told)
+            .filter(|(_, _, targets)| targets.iter().any(|t| changed.contains(t)))
+            .map(|(uri, _, _)| uri)
+            .collect();
+        // The child heard each change to a document it holds open. A
+        // file it does not hold open it reads again only when a
+        // document that requires it changes.
+        //
+        // Each importer compiles again, on every core. The 17 importers
+        // of one module of whrp took 0.9 s on one thread, and the pass
+        // is as long as its slowest file: 0.6 s there.
+        let sent: Vec<&String> = alloy::build::par_map(&importers, |uri| {
+            self.reading(|| {
+                let took = self.resend_doc(uri, !told);
+                self.publish(uri);
+
+                took.then_some(*uri)
+            })
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+
+        if !settle {
+            return;
         }
+
+        let mut reached: Vec<&PathBuf> = changed.iter().collect();
+        let mut dependents: Vec<String> = Vec::new();
+
+        while let Some(module) = reached.pop() {
+            for (uri, own, targets) in &requires {
+                if targets.contains(module) && !dependents.contains(uri) && !changed.contains(own) {
+                    dependents.push(uri.clone());
+                    reached.push(own);
+                }
+            }
+        }
+
+        dependents.retain(|uri| !sent.contains(&uri));
+        self.nudge(&dependents);
     }
 
     /*
@@ -1419,7 +1528,7 @@ impl Server {
                 }
 
                 if !quiet.is_empty() {
-                    server.reading(|| server.refresh_importers(&quiet));
+                    server.reading(|| server.refresh_importers(&quiet, true));
                 }
 
                 // The map is read again under its own lock: an edit
@@ -1482,7 +1591,7 @@ impl Server {
     /// named the old paths follow after the editor's answer.
     pub(crate) fn renamed(&self, files: &[Value]) {
         // A resolve found the old path on disk, and no longer does.
-        self.reads.clear();
+        self.forget_reads();
         let mut renames = Vec::new();
 
         for f in files {
@@ -1751,64 +1860,6 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
             }
 
             other => out.push(other),
-        }
-    }
-
-    out
-}
-
-/*
-The sources in the order the shadow pass opens them: each file after the
-files it imports, in path order otherwise.
-
-The child checks a shadow when it opens, and it resolves each require
-against the mirror as it stands then. A require to a shadow the pass has
-not written yet fails, and the child records no dependency for it. The
-later open of that shadow then does not check the importer again, so
-the importer keeps the failed types until its own text changes. In path
-order, `server/Plot` opens before the `shared/index` it imports.
-*/
-pub(crate) fn dependencies_first(files: Vec<PathBuf>) -> Vec<PathBuf> {
-    let known: HashSet<PathBuf> = files.iter().map(|p| normalize(p)).collect();
-    let imports_of = |path: &Path| -> Vec<PathBuf> {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Vec::new();
-        };
-
-        alloy::modules::import_targets_for_file(path, &text)
-            .into_iter()
-            .map(|t| normalize(&t))
-            .filter(|t| known.contains(t))
-            .collect()
-    };
-    let mut out = Vec::with_capacity(files.len());
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-
-    // A depth-first walk with its own stack: an import chain can be
-    // longer than the thread's stack allows for recursion.
-    for file in files {
-        let file = normalize(&file);
-
-        if !seen.insert(file.clone()) {
-            continue;
-        }
-
-        let mut stack = vec![(file.clone(), imports_of(&file))];
-
-        while let Some((path, pending)) = stack.last_mut() {
-            match pending.pop() {
-                Some(next) => {
-                    if seen.insert(next.clone()) {
-                        let deps = imports_of(&next);
-                        stack.push((next, deps));
-                    }
-                }
-
-                None => {
-                    out.push(path.clone());
-                    stack.pop();
-                }
-            }
         }
     }
 

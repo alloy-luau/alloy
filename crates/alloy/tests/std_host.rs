@@ -465,11 +465,17 @@ fn a_program_runs_on_the_runtime_of_its_platform() {
         let report = alloy::build::run_project(&dir, &config).unwrap();
         assert!(report.is_clean(), "{report:?}");
 
+        // `canonicalize` gives a `\\?\` path on Windows. A runtime
+        // prints the folder without that prefix.
+        let pwd = fs::canonicalize(&dir).unwrap();
+        let pwd = pwd.to_string_lossy();
+        let pwd = pwd.strip_prefix(r"\\?\").unwrap_or(&pwd);
+
         let mut child = Command::new(&binary)
             .args(["run", "build/main.luau", "work", "second"])
             .current_dir(&dir)
             .env("ALLOY_HOST_TEST", "set")
-            .env("PWD", fs::canonicalize(&dir).unwrap())
+            .env("PWD", pwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

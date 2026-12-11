@@ -2869,11 +2869,16 @@ impl<'s> Desugar<'s> {
             Expr::Name(t) => {
                 let name = self.text_of(*t);
 
-                if FLAGS.contains(&name) {
+                // A platform is known at build time. The name stands
+                // here only beside a side, which the runtime reads:
+                // `@cfg(roblox and server)`.
+                if let Some(platform) = crate::config::Platform::from_name(name) {
+                    Ok((platform == self.options.target.platform).to_string())
+                } else if FLAGS.contains(&name) {
                     Ok(format!("{std}.cfg.{name}()"))
                 } else {
                     Err(format!(
-                        "`@cfg({name})`: the conditions are {}",
+                        "`@cfg({name})`: the conditions are {}, and the platforms roblox, lute, lune, luau",
                         FLAGS.join(", ")
                     ))
                 }

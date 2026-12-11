@@ -468,6 +468,10 @@ pub fn complete(offset: u32) -> String {
                     ("edit", "RunService:IsEdit()"),
                     ("running", "RunService:IsRunning()"),
                     ("test", "an `alloy test` run"),
+                    ("roblox", "a build for the `roblox` platform"),
+                    ("lute", "a build for the `lute` platform"),
+                    ("lune", "a build for the `lune` platform"),
+                    ("luau", "a build for the `luau` platform"),
                 ] {
                     items.push(word(name, "constant", Some(format!("`@cfg({name})` holds under {what}.")), from));
                 }

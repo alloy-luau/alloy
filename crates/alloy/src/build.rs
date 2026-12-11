@@ -518,6 +518,7 @@ fn run_inner(
         test_runner: config.test.lest,
         std_globals: config.std.globals.clone(),
         new_solver: config.flux.new_solver,
+        target: config.target.clone(),
         ..EmitOptions::default()
     };
     let input = root.join(&build.input);
@@ -1214,7 +1215,12 @@ fn run_inner(
     for (out_rel, rel) in &builds {
         let module = out_rel.with_extension("");
 
-        if is_init(out_rel) || !folders.contains(module.as_path()) {
+        // Off Roblox a require names a file, and `art.luau` beside
+        // `art/` is two paths.
+        if !config.target.platform.is_roblox()
+            || is_init(out_rel)
+            || !folders.contains(module.as_path())
+        {
             continue;
         }
 
@@ -1254,8 +1260,28 @@ fn run_inner(
 
     // The runtime rides along with the output. It goes first: the tree
     // mounts it, so the sourcemap below names its files.
-    expected.extend(crate::runtime::files(&out).map(|(path, _)| path));
-    crate::runtime::write(&out)?;
+    let platform = config.target.platform;
+    expected.extend(
+        crate::runtime::files_for(&out, platform)
+            .into_iter()
+            .map(|(path, _)| path),
+    );
+    crate::runtime::write_for(&out, platform)?;
+
+    // Off Roblox an `@alias` require stays a string, so the output
+    // carries the aliases. Each one is relative to `[build] out`, and
+    // Lune and Lute resolve it as the compiler did.
+    if !platform.is_roblox() {
+        let luaurc = out.join(".luaurc");
+        let text = crate::luau_config::render_luaurc(&output_aliases(root, config, &tree));
+
+        if std::fs::read_to_string(&luaurc).ok().as_deref() != Some(text.as_str()) {
+            std::fs::create_dir_all(&out)?;
+            std::fs::write(&luaurc, text)?;
+        }
+
+        expected.insert(luaurc);
+    }
 
     // The tree describes the Rojo project of the output and the
     // sourcemap.
@@ -1369,6 +1395,40 @@ fn run_inner(
     }
 
     Ok(report)
+}
+
+/// The Luau configuration of an output that runs where it lies: each
+/// alias of the project as a path from `[build] out`. A folder under
+/// `[build] in` is the folder of its outputs, and `@alloy` is the
+/// runtime.
+fn output_aliases(
+    root: &Path,
+    config: &Config,
+    tree: &crate::project::Tree,
+) -> crate::luau_config::LuauConfig {
+    let input = absolute(&root.join(&config.build.input));
+    let out = absolute(&root.join(&config.build.out));
+    let mut aliases: Vec<(String, String)> = tree
+        .aliases
+        .iter()
+        .filter(|(alias, _)| alias != "alloy")
+        .map(|(alias, path)| {
+            let disk = absolute(&root.join(path));
+            let disk = match disk.strip_prefix(&input) {
+                Ok(rest) => out.join(rest),
+
+                Err(_) => disk,
+            };
+
+            (alias.clone(), relative(&out, &disk))
+        })
+        .collect();
+    aliases.push(("alloy".to_string(), format!("./{}", crate::runtime::DIR)));
+
+    crate::luau_config::LuauConfig {
+        language_mode: None,
+        aliases,
+    }
 }
 
 /// The projects one run builds for the imports that leave `[build] in`.

@@ -1423,6 +1423,20 @@ pub(crate) fn indexes_a_value(source: &str, at: usize) -> bool {
 /// `@cfg` all need the declaration in front of them to mean anything.
 pub(crate) const OPEN_ATTRIBUTES: &[&str] = &["@native", "@checked", "@deprecated"];
 
+/// A hover answer with a note under its text. An answer with no text
+/// becomes the note.
+pub(crate) fn with_note(hover: &Value, note: &str) -> Value {
+    match hover.pointer("/contents/value").and_then(Value::as_str) {
+        Some(text) => {
+            let mut out = hover.clone();
+            out["contents"]["value"] = json!(format!("{text}\n\n---\n\n{note}"));
+            out
+        }
+
+        None => json!({ "contents": { "kind": "markdown", "value": note } }),
+    }
+}
+
 /// The targets a declared attribute's hover names:
 /// `**Applies to** \`field\` · \`struct\``.
 pub(crate) fn declared_attribute_targets(hover: &str) -> Vec<&str> {

@@ -240,6 +240,21 @@ impl State {
             &json!({ "diagnostics": { "includeDependents": false, "workspace": false } }),
         );
 
+        // `[flux] roblox_types = false`, the default off Roblox: the
+        // child reads the project as plain Luau, as `alloy flux` does.
+        let plain = self
+            .root
+            .as_deref()
+            .and_then(|root| self.config_at(root))
+            .is_some_and(|project| !project.1.flux.roblox_types);
+
+        if plain {
+            settings::merge(
+                &mut settings,
+                &json!({ "platform": { "type": "standard" } }),
+            );
+        }
+
         settings
     }
 
@@ -880,6 +895,7 @@ impl State {
                     std_globals: config.std.globals.clone(),
                     naming: config.lint.naming.clone(),
                     fflags: config.fflags.clone().with(&self.fflags),
+                    target: config.target.clone(),
                     ..EmitOptions::default()
                 }
             }

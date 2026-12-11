@@ -4277,7 +4277,15 @@ impl<'s> Desugar<'s> {
             return;
         };
 
-        match self.timed_kind(expr) {
+        // Debris and the `task` global are Roblox's. Off Roblox the
+        // runtime helper waits on the scheduler of the platform.
+        let kind = match self.options.target.platform.is_roblox() {
+            true => self.timed_kind(expr),
+
+            false => Timed::Unknown,
+        };
+
+        match kind {
             // Debris outlives the script that scheduled the removal.
             Timed::Instance => {
                 self.generate(start, "game:GetService(\"Debris\"):AddItem(");
@@ -4309,7 +4317,14 @@ impl<'s> Desugar<'s> {
     /// `after 3 do ... end`, with the `where` condition read when the
     /// timer fires and not when it is set.
     pub(crate) fn after_block(&mut self, a: &After) {
-        self.generate(self.byte_start(a.span), "task.delay(");
+        // `task` is a global on Roblox alone. Off Roblox the runtime
+        // finds the scheduler of the platform.
+        let call = match self.options.target.platform.is_roblox() {
+            true => "task.delay(".to_string(),
+
+            false => format!("{}.after(", self.std()),
+        };
+        self.generate(self.byte_start(a.span), &call);
         self.expr(&a.delay);
         let do_tok = self.find_tok_after(a.delay.span().end, "do");
         let do_end = self.toks[do_tok as usize].end;

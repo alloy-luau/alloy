@@ -1943,6 +1943,10 @@ pub(crate) fn roblox_only(item: &Value) -> bool {
         && (ROBLOX_KEYWORDS.contains(&label)
             || ROBLOX_ATTRIBUTES.contains(&label.trim_start_matches('@'))))
         || label.starts_with("@game")
+        // A condition of `@cfg` that reads RunService.
+        || item["documentation"]["value"]
+            .as_str()
+            .is_some_and(|d| d.contains("holds under RunService:"))
         || matches!(detail, "roblox" | "Roblox class")
         || ROBLOX_STD.iter().any(|m| detail.contains(m))
 }

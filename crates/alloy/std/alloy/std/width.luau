@@ -2,8 +2,8 @@
 -- `@alloy/std/width`: Width. The main module requires this file and
 -- exports its names.
 
-local remote = require("./remote")
-local WIRE_RANGE, WIRE_SIZE = remote.__internal.WIRE_RANGE, remote.__internal.WIRE_SIZE
+local core = require("./core")
+local WIRE_RANGE, WIRE_SIZE = core.__internal.WIRE_RANGE, core.__internal.WIRE_SIZE
 
 local alloy = {}
 

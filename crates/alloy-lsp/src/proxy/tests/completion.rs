@@ -4950,3 +4950,196 @@ fn the_target_of_the_project_decides_the_roblox_items() {
     ));
     assert!(answer("[build]\nin = \"src\"\nout = \"build\"\n"));
 }
+
+/// A server over one file of a project with the given `alloy.toml`, the
+/// URI of the file, and the log of what the editor gets.
+fn project_server(
+    name: &str,
+    toml: &str,
+    source: &str,
+) -> (
+    std::sync::Arc<Server>,
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    use super::documents::Recorder;
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("alloy-target-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("alloy.toml"), toml).unwrap();
+    std::fs::write(dir.join("src/main.aly"), source).unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let server = Arc::new(Server::new(
+        Box::new(std::io::sink()),
+        Box::new(Recorder(Arc::clone(&log))),
+        Vec::new(),
+        None,
+    ));
+    {
+        let mut st = server.state.lock().unwrap();
+        st.root = Some(dir.clone());
+        st.mirror = dir.join("mirror");
+    }
+    let uri = path_to_uri(&dir.join("src/main.aly"));
+    server.open_doc(&uri, source.to_string(), 1, true);
+
+    (server, uri, log)
+}
+
+/// Removes the project `project_server` wrote.
+fn remove_project(uri: &str) {
+    let file = uri_to_path(uri).expect("a file");
+    let _ = std::fs::remove_dir_all(file.parent().and_then(Path::parent).expect("the root"));
+}
+
+const LUNE: &str = "[build]\nin = \"src\"\nout = \"build\"\n\n[target]\nplatform = \"lune\"\n";
+const NO_TARGET: &str = "[build]\nin = \"src\"\nout = \"build\"\n";
+
+/// A Roblox form in a `lune` file reports in the editor as the build
+/// reports it: a `TargetError` on the token. The same file with no
+/// `[target]` reports nothing.
+#[test]
+fn a_target_error_lands_on_its_token() {
+    let source = "print(1)\nexport remote Fire(n: number) from client\n";
+    let reports = |toml: &str| -> Vec<Value> {
+        let (server, uri, _) = project_server("report", toml, source);
+        let st = server.state.lock().unwrap();
+        let found = st
+            .full_diagnostics(&uri, Vec::new())
+            .into_iter()
+            .filter(|d| {
+                d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("Roblox syntax"))
+            })
+            .collect();
+        remove_project(&uri);
+
+        found
+    };
+    let found = reports(LUNE);
+
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0]["message"],
+        "TargetError: remote is Roblox syntax, and [target] platform is \"lune\""
+    );
+    assert_eq!(found[0]["range"], range_value((1, 7), (1, 13)));
+    assert_eq!(found[0]["severity"], 1);
+    assert!(reports(NO_TARGET).is_empty());
+}
+
+/// A hover on a Roblox form in a `lune` file says the form needs the
+/// `roblox` target: under the text of the keyword, and as the whole
+/// answer for a std name that has none.
+#[test]
+fn a_hover_on_a_roblox_form_names_the_roblox_target() {
+    let source = "remote Fire(n: number) from client\nprint(Net)\nprint(1)\n";
+    let imported = "import { Net } from \"@alloy/std/net\"\nprint(Net)\n";
+    let hover_in = |source: &str, toml: &str, line: u32, character: u32| -> String {
+        let (server, uri, log) = project_server("hover", toml, source);
+        log.lock().unwrap().clear();
+        server.handle_client(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": line, "character": character } },
+        }));
+
+        // The proxy answers a keyword itself. Any other answer is the
+        // child's, and it leaves through the same exit.
+        if log.lock().unwrap().is_empty() {
+            server.respond(&json!(9), Value::Null);
+        }
+
+        remove_project(&uri);
+
+        String::from_utf8(log.lock().unwrap().clone()).unwrap()
+    };
+    let note = "is Roblox syntax, and [target] platform is \\\"lune\\\". It needs `[target] platform = \\\"roblox\\\"`.";
+
+    let hover = |toml: &str, line: u32, character: u32| hover_in(source, toml, line, character);
+
+    let keyword = hover(LUNE, 0, 2);
+    assert!(keyword.contains(&format!("remote {note}")), "{keyword}");
+
+    let name = hover(LUNE, 1, 7);
+    assert!(name.contains(&format!("Net {note}")), "{name}");
+
+    // The import carries the report, and a use of the name has the note.
+    let path = hover_in(imported, LUNE, 0, 25);
+    assert!(path.contains(&format!("@alloy/std/net {note}")), "{path}");
+    let used = hover_in(imported, LUNE, 1, 7);
+    assert!(used.contains(&format!("Net {note}")), "{used}");
+
+    // An answer of the child keeps its text above the note.
+    let typed = crate::proxy::hover::with_note(
+        &json!({ "contents": { "kind": "markdown", "value": "the type" } }),
+        "the note",
+    );
+    assert_eq!(typed["contents"]["value"], "the type\n\n---\n\nthe note");
+
+    // A form of the core gets no note, and on Roblox nothing does.
+    assert!(!hover(LUNE, 2, 1).contains("Roblox syntax"));
+    assert!(!hover(NO_TARGET, 0, 2).contains("Roblox syntax"));
+    assert!(!hover_in(imported, NO_TARGET, 1, 7).contains("Roblox syntax"));
+}
+
+/// `[flux] roblox_types` decides what the child loads, and its default
+/// follows the platform: plain Luau off Roblox.
+#[test]
+fn the_child_reads_plain_luau_off_roblox() {
+    let platform = |toml: &str| {
+        let (server, uri, _) = project_server("types", toml, "print(1)\n");
+        let st = server.state.lock().unwrap();
+        let platform = st.child_settings()["platform"]["type"].clone();
+        remove_project(&uri);
+
+        platform
+    };
+
+    assert_eq!(platform(LUNE), "standard");
+    assert_eq!(platform(NO_TARGET), Value::Null);
+    assert_eq!(
+        platform(&format!("{LUNE}\n[flux]\nroblox_types = true\n")),
+        Value::Null
+    );
+    assert_eq!(
+        platform(&format!("{NO_TARGET}\n[flux]\nroblox_types = false\n")),
+        "standard"
+    );
+}
+
+/// Inside `@cfg(` the four platforms complete on every target. Off
+/// Roblox the conditions that read RunService are gone, since each one
+/// is a `TargetError` there.
+#[test]
+fn the_conditions_of_cfg_follow_the_target() {
+    let offered = |toml: &str| -> String {
+        let (server, uri, log) = project_server("cfg", toml, "@cfg(\nfunction f() end\n");
+        log.lock().unwrap().clear();
+        server.handle_client(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/completion",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 5 } },
+        }));
+        remove_project(&uri);
+
+        String::from_utf8(log.lock().unwrap().clone()).unwrap()
+    };
+    let has = |text: &str, label: &str| text.contains(&format!("\"label\":\"{label}\""));
+    let (lune, roblox) = (offered(LUNE), offered(NO_TARGET));
+
+    for platform in ["roblox", "lute", "lune", "luau", "test", "not"] {
+        assert!(has(&lune, platform), "{platform}: {lune}");
+        assert!(has(&roblox, platform), "{platform}: {roblox}");
+    }
+
+    for side in ["server", "client", "studio", "edit", "running"] {
+        assert!(!has(&lune, side), "{side}: {lune}");
+        assert!(has(&roblox, side), "{side}: {roblox}");
+    }
+}

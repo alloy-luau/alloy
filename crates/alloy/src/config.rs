@@ -884,15 +884,42 @@ impl FluxConfig {
     }
 }
 
-/// The `[target]` table: the runtime the project builds for.
+/// The `[target]` table: the runtime the project builds for. The RFC
+/// `config-platform-targets` describes it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct TargetConfig {
     pub platform: Platform,
+    /// The oldest Luau release the output must parse, as the number of
+    /// the release: `694` for Luau 0.694. Unset means the default of the
+    /// platform, see `Platform::luau`.
+    pub luau: Option<u32>,
 }
 
+impl TargetConfig {
+    /// The Luau release the emit writes for.
+    pub fn luau(&self) -> u32 {
+        self.luau.unwrap_or_else(|| self.platform.luau())
+    }
+
+    /// Whether the ship artifact keeps `const`. An older release reads
+    /// the word as a name, so the emit writes `local` there.
+    pub fn keeps_const(&self) -> bool {
+        self.luau() >= LUAU_CONST
+    }
+}
+
+/// The lints that are off by default off Roblox: the `roblox` group, and
+/// three lints of other groups that report a Roblox API or `@game`.
+const ROBLOX_LINTS: &[&str] = &["roblox", "service_in_loop", "prefer_destroy", "game_alias"];
+
+/// The first Luau release known to parse `const`. The parser of Luau
+/// 0.709 does not hold the word, and the parser of 0.728 does. The
+/// releases between the two are not checked, so they take `local`.
+pub const LUAU_CONST: u32 = 728;
+
 /// The runtime a project runs on. Roblox is the default. On any other
-/// platform the editor offers no syntax that only Roblox runs.
+/// platform the Roblox layer of the language is a `TargetError`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
@@ -904,8 +931,41 @@ pub enum Platform {
 }
 
 impl Platform {
+    pub const ALL: [Platform; 4] = [
+        Platform::Roblox,
+        Platform::Lute,
+        Platform::Lune,
+        Platform::Luau,
+    ];
+
     pub fn is_roblox(self) -> bool {
         self == Platform::Roblox
+    }
+
+    /// The name as `[target] platform` and `@cfg` spell it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Platform::Roblox => "roblox",
+            Platform::Lute => "lute",
+            Platform::Lune => "lune",
+            Platform::Luau => "luau",
+        }
+    }
+
+    /// The platform a `@cfg` condition names.
+    pub fn from_name(name: &str) -> Option<Platform> {
+        Platform::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// The Luau release a platform has when `[target] luau` is unset.
+    /// Roblox and the plain VM run the newest Luau. Lune 0.10.4 holds
+    /// Luau 0.694 and refuses `const`. Lute takes the same floor until a
+    /// release of it is checked.
+    pub fn luau(self) -> u32 {
+        match self {
+            Platform::Roblox | Platform::Luau => LUAU_CONST,
+            Platform::Lune | Platform::Lute => 694,
+        }
     }
 }
 
@@ -1161,9 +1221,44 @@ impl Config {
             config.fmt = over_preserving(&written);
         }
 
+        if !config.target.platform.is_roblox() {
+            let raw: toml::Table =
+                toml::from_str(text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e))?;
+            config.settle_target(&raw);
+        }
+
         config.settle_naming();
 
         Ok(config)
+    }
+
+    /// The defaults that follow `[target] platform`. Off Roblox the
+    /// project loads no Roblox globals, its specs load no engine doubles,
+    /// and the lints of `ROBLOX_LINTS` are silent. A key the project
+    /// wrote keeps its value, and a lint named in `[lint.rules]` beats
+    /// its group.
+    fn settle_target(&mut self, written: &toml::Table) {
+        let wrote = |table: &str, key: &str| {
+            written
+                .get(table)
+                .and_then(|t| t.as_table())
+                .is_some_and(|t| t.contains_key(key))
+        };
+
+        if !wrote("flux", "roblox_types") {
+            self.flux.roblox_types = false;
+        }
+
+        if !wrote("test", "shim") {
+            self.test.shim = false;
+        }
+
+        for name in ROBLOX_LINTS {
+            self.lint
+                .rules
+                .entry(name.to_string())
+                .or_insert(crate::lint::Level::Allow);
+        }
     }
 
     /// A `local` that nothing assigns again becomes a `const` when the
@@ -1287,6 +1382,10 @@ impl Config {
                 .unwrap_or_default();
 
             config.fmt = over_preserving(&written);
+        }
+
+        if !config.target.platform.is_roblox() {
+            config.settle_target(&table);
         }
 
         config.settle_naming();

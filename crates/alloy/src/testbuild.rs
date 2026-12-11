@@ -818,6 +818,7 @@ fn write_modules(
             fflags: config.fflags.clone(),
             test_runner: config.test.lest,
             std_globals: config.std.globals.clone(),
+            target: config.target.clone(),
             extensions: extensions.to_vec(),
             shapes: shapes.clone(),
             wire_scopes: wire_scopes.clone(),
@@ -1078,6 +1079,7 @@ pub fn spec(
         fflags: config.fflags.clone(),
         test_runner: config.test.lest,
         std_globals: config.std.globals.clone(),
+        target: config.target.clone(),
         extensions: extensions.to_vec(),
         ..EmitOptions::default().imports(source, &root.join(source_rel), &aliases)
     };

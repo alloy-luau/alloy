@@ -27,6 +27,7 @@ pub mod luau_config;
 pub mod modules;
 pub mod naming;
 pub mod net;
+pub mod platform;
 pub mod project;
 pub mod render;
 pub mod roblox_classes;
@@ -171,10 +172,34 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         definitions: options.definitions,
         ..alloy_syntax::parser::ParseOptions::for_path(std::path::Path::new(&options.file_name))
     };
-    let parsed = alloy_syntax::parse_lenient(src, parse_options).map_err(|e| CompileError {
-        offset: e.offset,
-        message: e.message,
-    })?;
+    let parse = |text: &str| {
+        alloy_syntax::parse_lenient(text, parse_options).map_err(|e| CompileError {
+            offset: e.offset,
+            message: e.message,
+        })
+    };
+    let mut parsed = parse(src)?;
+    let platform = options.target.platform;
+
+    // A `@cfg` that names a platform is decided here. The compile reads
+    // the source without the code of other platforms, so neither
+    // artifact holds it and no check runs on it. Each byte keeps its
+    // place. A file with a parse error compiles as written, so the
+    // error is the one report.
+    let for_platform = match parsed.diagnostics.is_empty() {
+        true => platform::for_platform(src, &parsed.lexed.toks, &parsed.chunk.block, platform),
+
+        false => None,
+    };
+    let src = match &for_platform {
+        Some(text) => {
+            parsed = parse(text)?;
+
+            text.as_str()
+        }
+
+        None => src,
+    };
 
     // The ship artifact reaches the runtime by the instance path a
     // mount gives it; the check artifact keeps the file path. Only the
@@ -312,9 +337,19 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         });
     }
 
+    diagnostics.extend(platform::problems(
+        src,
+        &parsed.lexed.toks,
+        &parsed.chunk.block,
+        &options.file_name,
+        platform,
+    ));
+
     // `.actor.` on a module or an `init` script names an Actor the
-    // build cannot write.
-    if let Some(message) = directives::actor_name_problem(&options.file_name) {
+    // build cannot write. Off Roblox the name is a `TargetError` above.
+    if platform.is_roblox()
+        && let Some(message) = directives::actor_name_problem(&options.file_name)
+    {
         diagnostics.push(Diagnostic {
             start: 0,
             end: 0,
@@ -487,9 +522,17 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         })
         .collect();
 
+    let mut ship = String::from_utf8(ship).expect("blanking keeps UTF-8");
+
+    // `[target] luau` names a release that does not parse `const`. The
+    // check artifact keeps the word, so the analyzer still holds it.
+    if !options.target.keeps_const() && ship.contains("const") {
+        ship = platform::const_as_local(&ship);
+    }
+
     Ok(Output {
         check,
-        ship: String::from_utf8(ship).expect("blanking keeps UTF-8"),
+        ship,
         map: rendered.map,
         diagnostics,
         lints,

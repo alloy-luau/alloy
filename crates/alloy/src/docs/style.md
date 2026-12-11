@@ -159,6 +159,36 @@ end
 start_client()
 ```
 
+Use `@cfg(roblox)` and the other platform names for code that one platform runs, not a check of `game` when the code runs. The build keeps the code of `[target] platform` and drops the rest.
+
+```luau
+-- before
+local function log(line: string)
+    if game ~= nil then
+        game:GetService("TestService"):Message(line)
+    else
+        print(line)
+    end
+end
+
+log("ready")
+```
+
+```alloy
+-- after
+@cfg(roblox)
+local function log(line: string) -> ()
+    game:GetService("TestService"):Message(line)
+end
+
+@cfg(not roblox)
+local function log(line: string) -> ()
+    print(line)
+end
+
+log("ready")
+```
+
 Use the std `HashMap` and `Set` for keyed collections.
 
 ```luau

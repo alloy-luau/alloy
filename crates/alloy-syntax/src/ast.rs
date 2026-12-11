@@ -342,6 +342,8 @@ pub struct StructDecl {
     pub name: TokSpan,
     pub generics: Option<TokSpan>,
     pub fields: Vec<Field>,
+    /// The `static` members of the body, in source order.
+    pub statics: Vec<StaticField>,
     /// `struct UserId(number)`: the type between the parens. The
     /// struct has no field and no `end`.
     pub newtype: Option<TokSpan>,
@@ -358,6 +360,25 @@ pub struct Field {
     pub name: TokSpan,
     pub ty: TokSpan,
     pub default: Option<Expr>,
+    pub span: TokSpan,
+}
+
+/// `static made: number = 0` or `static const MAX = 1000` in a struct
+/// body: a member of the type, not of a value.
+#[derive(Debug)]
+pub struct StaticField {
+    pub attributes: Vec<Attr>,
+    /// `private` or `public`.
+    pub visibility: Option<TokSpan>,
+    /// The `static` token.
+    pub keyword: TokSpan,
+    /// The `const` token of `static const`.
+    pub is_const: Option<TokSpan>,
+    /// `read` or `write`. A static takes neither, and the emit reports it.
+    pub modifier: Option<TokSpan>,
+    pub name: TokSpan,
+    pub ty: Option<TokSpan>,
+    pub value: Option<Expr>,
     pub span: TokSpan,
 }
 
@@ -464,7 +485,7 @@ pub struct AttributeDecl {
 /*
 One `requires` clause of an attribute contract:
 
-    requires <visibility>? <kind> <name> <shape>
+    requires <visibility>? <kind> <name> <shape> (where <condition>)?
 
 A clause says what the thing the attribute sits on must carry. The
 compiler checks it where the attribute is used, and emits nothing: a
@@ -480,6 +501,9 @@ pub struct RequireClause {
     /// A function's parameter list, as a span from `(`, with the return
     /// type when the clause writes one. A field's type, after the `:`.
     pub shape: Option<TokSpan>,
+    /// The condition after `where`. The clause applies at a use only
+    /// when it holds for the arguments of that use.
+    pub condition: Option<Expr>,
     pub span: TokSpan,
 }
 
@@ -553,7 +577,30 @@ pub struct Import {
     pub inline: Option<TokSpan>,
     /// The string token of the path.
     pub path: TokSpan,
+    /// The table of `with { type = "text" }` after the path. The token
+    /// before it is the `with`.
+    pub with: Option<Expr>,
     pub span: TokSpan,
+}
+
+/// The string token of `type` in the table of a `with` clause,
+/// `{ type = "text" }`. `None` for a table of any other shape: the
+/// clause takes one key, `type`, and its value is a string.
+pub fn import_type(table: &Expr, src: &str, toks: &[crate::lexer::Tok]) -> Option<TokSpan> {
+    match table {
+        Expr::Table { fields, .. } => match &fields[..] {
+            [
+                TableField::Named {
+                    name,
+                    value: Expr::String(value),
+                },
+            ] if name.text(src, toks) == "type" => Some(*value),
+
+            _ => None,
+        },
+
+        _ => None,
+    }
 }
 
 #[derive(Debug)]
@@ -941,6 +988,8 @@ pub struct Function {
     pub exported: bool,
     /// `private function` or `public function` in an `impl`.
     pub visibility: Option<TokSpan>,
+    /// `static function` in an `impl`: the `static` token.
+    pub is_static: Option<TokSpan>,
     /// Every name token in the dotted path, with the `:` method name included.
     pub path: Vec<TokSpan>,
     pub is_method: bool,
@@ -1036,7 +1085,7 @@ pub enum ClassMember {
         ty: Option<TokSpan>,
         span: TokSpan,
     },
-    Method(Function),
+    Method(Box<Function>),
 }
 
 /*
@@ -1052,7 +1101,25 @@ pub struct Declare {
     /// The pattern parameters of every signature the declaration
     /// holds, `{ x, y }: Point`, in source order.
     pub patterns: Vec<Binding>,
+    /// The parts of a `declare module`. Luau has no such declaration,
+    /// so the compiler reads the parts and the emit writes nothing.
+    pub module: Option<Box<DeclareModule>>,
     pub span: TokSpan,
+}
+
+/// `declare module "*.csv" with { type = "csv" } from "@shared/csv"`:
+/// an import type of the project. A body in place of `from` puts a
+/// type on the files the pattern matches.
+#[derive(Debug)]
+pub struct DeclareModule {
+    /// The string token of the pattern.
+    pub pattern: TokSpan,
+    /// The table of the `with` clause.
+    pub with: Expr,
+    /// The string token of the decoder module.
+    pub from: Option<TokSpan>,
+    /// Each member of a body: its name and its type.
+    pub members: Vec<(TokSpan, TokSpan)>,
 }
 
 /// `type X<T> = ...`, `export type ...`, `type function f() ... end`.

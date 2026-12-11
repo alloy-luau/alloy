@@ -49,12 +49,19 @@ unbounded recursion is the crash this field exists to prevent.
 `reserved_keys` lets a table key be a reserved word, `{ in = "src" }`.
 A `.config.aly` sets it: its keys are the keys of `alloy.toml`, and the
 author writes them as that file does. Emit quotes each such key.
+
+`static_members` turns on the reports of the static members proposal: a
+`const` alone in a struct body, and a `static` in a body that takes
+none. A struct body and an `impl` body read `static` with it off too,
+so the emit can say the word is not final. With it off, every other
+body reads `static` as the name it was.
 */
 #[derive(Debug, Clone, Copy)]
 pub struct ParseOptions {
     pub definitions: bool,
     pub max_depth: u32,
     pub reserved_keys: bool,
+    pub static_members: bool,
 }
 
 /// The `max_depth` a default `ParseOptions` takes. A program whose
@@ -100,6 +107,7 @@ impl Default for ParseOptions {
             definitions: false,
             max_depth: DEFAULT_DEPTH.load(std::sync::atomic::Ordering::Relaxed),
             reserved_keys: false,
+            static_members: false,
         }
     }
 }
@@ -182,6 +190,9 @@ pub const MAX_DIAGNOSTICS: usize = 200;
 /// every token, so the formatter reads such a file and writes the `as`
 /// in, and the server offers the same rewrite as a quick fix.
 pub const NEEDS_AS: &str = "needs `as` before its body";
+
+/// The report for a `static` in a body that is no struct body.
+const STATIC_IN_STRUCT: &str = "`static` belongs in a `struct` body";
 
 /// The report for `x as T`, a cast another language writes.
 const AS_CAST: &str = "`as` is not a cast here; use `::`";

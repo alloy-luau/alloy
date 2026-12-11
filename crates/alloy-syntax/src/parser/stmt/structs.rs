@@ -17,13 +17,74 @@ impl<'a> Parser<'a> {
         self.at_reserved() && self.text_at(1) == ":"
     }
 
-    /// The fields of a struct or interface, up to `end`.
-    fn fields(&mut self) -> Result<Vec<Field>, ParseError> {
+    /// The `const` at the cursor is a member line of the body that
+    /// `open` starts, and not the file going on after a body with no
+    /// `end`: it sits right of the header, on a line of its own.
+    fn const_member_at(&self, open: usize) -> bool {
+        let header = self.line_start(open);
+        let indent = self.src[header..]
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+
+        self.at("const")
+            && self.name_at(1)
+            && self.text_at(2) != ":"
+            && self.newline_before_pos()
+            && self.column_at(self.pos) > indent + 1
+    }
+
+    /// Whether a `static` member opens here in a trait body, under the
+    /// flag: `static name` or `static function`. `static = 1` is a
+    /// statement of the file.
+    fn trait_static_at(&self) -> bool {
+        self.options.static_members
+            && self.at("static")
+            && (self.name_at(1) || matches!(self.text_at(1), "function" | "async"))
+    }
+
+    /// Skips to the end of the line, and past one token at least.
+    fn skip_line(&mut self, from: usize) {
+        if self.pos == from && !self.at_end() {
+            self.bump();
+        }
+
+        while !self.at_end() && !self.at("end") && !self.newline_before_pos() {
+            self.bump();
+        }
+    }
+
+    /// The fields of a struct or interface, up to `end`, and the
+    /// `static` members among them. `open` is the token that opens the
+    /// declaration. A struct reads `static` under every flag, so the
+    /// emit can say when the word is not final.
+    fn fields(
+        &mut self,
+        open: usize,
+        in_struct: bool,
+    ) -> Result<(Vec<Field>, Vec<StaticField>), ParseError> {
         let mut fields = Vec::new();
+        let mut statics = Vec::new();
+        let reads_static = in_struct || self.options.static_members;
 
         while !self.at("end") || self.reserved_field() {
             if self.at_end() {
                 return Err(self.err("unterminated declaration, expected `end`"));
+            }
+
+            // `const MAX = 1000` in a struct body: a constant of the type
+            // takes `static` in front.
+            if in_struct && self.options.static_members && self.const_member_at(open) {
+                let from = self.pos;
+                let at = self.toks[from].start as usize;
+                self.skip_line(from);
+                let line = &self.src[at..self.toks[self.pos - 1].end as usize];
+                self.report_at(
+                    at,
+                    &format!("a constant of the type is written `static {line}`"),
+                );
+
+                continue;
             }
 
             // A body with no `end`: the file goes on and this is not a
@@ -49,6 +110,22 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+            // `static: number` is a field named static.
+            let keyword = if reads_static && self.at("static") && self.name_at(1) {
+                let i = self.bump();
+
+                Some(TokSpan::new(i, i + 1))
+            } else {
+                None
+            };
+            // `static const: number = 1` is a static named const.
+            let is_const = if keyword.is_some() && self.at("const") && self.name_at(1) {
+                let i = self.bump();
+
+                Some(TokSpan::new(i, i + 1))
+            } else {
+                None
+            };
             let modifier = if matches!(self.text(), "read" | "write") && self.name_at(1) {
                 let i = self.bump();
 
@@ -56,6 +133,41 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+
+            if let Some(keyword) = keyword {
+                match self.static_rest(is_const.is_some()) {
+                    Ok((name, ty, value)) if in_struct => {
+                        statics.push(StaticField {
+                            attributes,
+                            visibility,
+                            keyword,
+                            is_const,
+                            modifier,
+                            name,
+                            ty,
+                            value,
+                            span: TokSpan::new(f_start, self.pos),
+                        });
+                    }
+
+                    Ok(_) => self.report_at(
+                        self.toks[keyword.start as usize].start as usize,
+                        STATIC_IN_STRUCT,
+                    ),
+
+                    Err((offset, message)) => {
+                        self.report_at(offset, &message);
+                        self.skip_line(f_start);
+
+                        continue;
+                    }
+                }
+
+                let _ = self.eat(",") || self.eat(";");
+
+                continue;
+            }
+
             // A field still being typed, a modifier alone or a name with
             // no type, gets one diagnostic that names what is missing.
             // The rest of the line is skipped and the declaration goes
@@ -77,22 +189,53 @@ impl<'a> Parser<'a> {
 
                 Err((offset, message)) => {
                     self.report_at(offset, &message);
-
                     // Past the rest of the line, and past at least one
                     // token, so a broken field that starts a line cannot
                     // hold the loop in place.
-                    if self.pos == f_start && !self.at_end() {
-                        self.bump();
-                    }
-
-                    while !self.at_end() && !self.at("end") && !self.newline_before_pos() {
-                        self.bump();
-                    }
+                    self.skip_line(f_start);
                 }
             }
         }
 
-        Ok(fields)
+        Ok((fields, statics))
+    }
+
+    /// `name: T = value` of a static, after its words. A `static const`
+    /// may leave the type out. A static with no value still parses, and
+    /// the emit reports it.
+    #[allow(clippy::type_complexity)]
+    fn static_rest(
+        &mut self,
+        is_const: bool,
+    ) -> Result<(TokSpan, Option<TokSpan>, Option<Expr>), (usize, String)> {
+        let name_at = self.toks[self.pos].start as usize;
+        let name = TokSpan::new(self.pos, self.pos + 1);
+        let word = self.text().to_string();
+        self.bump();
+        let ty = match self.eat(":") {
+            true => Some(self.type_().map_err(|e| {
+                (
+                    e.offset,
+                    format!("static `{word}` needs a type after `:`; {}", e.message),
+                )
+            })?),
+
+            false if is_const => None,
+
+            false => {
+                return Err((
+                    name_at,
+                    format!("static `{word}` needs a type: `static {word}: T = value`"),
+                ));
+            }
+        };
+        let value = match self.eat("=") {
+            true => Some(self.expr().map_err(|e| (e.offset, e.message))?),
+
+            false => None,
+        };
+
+        Ok((name, ty, value))
     }
 
     /// `name: T = default` of a field, after its attributes and
@@ -194,13 +337,14 @@ impl<'a> Parser<'a> {
                 name,
                 generics,
                 fields: Vec::new(),
+                statics: Vec::new(),
                 newtype: Some(inner),
                 span: TokSpan::new(start, self.pos),
             }));
         }
 
         self.header_as(open);
-        let fields = self.fields()?;
+        let (fields, statics) = self.fields(open, true)?;
         self.expect_end(open)?;
 
         Ok(Stmt::Struct(StructDecl {
@@ -209,6 +353,7 @@ impl<'a> Parser<'a> {
             name,
             generics,
             fields,
+            statics,
             newtype: None,
             span: TokSpan::new(start, self.pos),
         }))
@@ -247,7 +392,7 @@ impl<'a> Parser<'a> {
         }
 
         self.header_as(open);
-        let fields = self.fields()?;
+        let (fields, _) = self.fields(open, false)?;
         self.expect_end(open)?;
 
         // An interface is a shape other code sees whole: a field of it
@@ -319,7 +464,8 @@ impl<'a> Parser<'a> {
             // answer it declares is `Future<T>`.
             let heads = self.at("function")
                 || self.at("@")
-                || (self.at("async") && self.text_at(1) == "function");
+                || (self.at("async") && self.text_at(1) == "function")
+                || self.trait_static_at();
 
             // A line left of the members that opens no member, `print(1)`,
             // is the file going on too.
@@ -334,6 +480,23 @@ impl<'a> Parser<'a> {
             } else {
                 Vec::new()
             };
+
+            // A trait takes no static. `static function` reads on as the
+            // signature, so the trait reports one time.
+            if self.trait_static_at() {
+                let at = self.toks[self.pos].start as usize;
+
+                if matches!(self.text_at(1), "function" | "async") {
+                    self.report_at(at, "a trait declares methods; a static has no receiver");
+                    self.bump();
+                } else {
+                    self.report_at(at, STATIC_IN_STRUCT);
+                    self.skip_line(m_start);
+
+                    continue;
+                }
+            }
+
             let is_async = if self.at("async") && self.text_at(1) == "function" {
                 Some(TokSpan::new(self.bump(), self.pos))
             } else {
@@ -357,6 +520,9 @@ impl<'a> Parser<'a> {
             // default body sits one level in from its `function`.
             let has_body = !self.at_end()
                 && !matches!(self.text(), "function" | "end" | "@")
+                // A `static` line is a member the trait reports, and no
+                // default body.
+                && !self.trait_static_at()
                 && !(self.body_ends_early() && self.column_at(self.pos) <= self.column_at(m_start));
             let body = if has_body {
                 let b_start = self.pos;

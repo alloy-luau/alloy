@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use crate::config::LintConfig;
 
-pub use rules::{const_reassignments, namespace_consts, run};
+pub use rules::{const_reassignments, namespace_consts, run, static_consts};
 
 /// One lint hit: a byte range in the source, the message, and the
 /// rewrite when the lint has one that keeps the program the same.

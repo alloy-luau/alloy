@@ -93,11 +93,23 @@ impl<'a> Parser<'a> {
 
         self.expect("from")?;
         let path = self.string_token()?;
+        // `with { type = "text" }`. The clause sits on the line of the
+        // path, so a `with` that starts the next line stays a name.
+        let with = match self.at("with") && self.text_at(1) == "{" && !self.newline_before_pos() {
+            true => {
+                self.bump();
+
+                Some(self.table_expr()?)
+            }
+
+            false => None,
+        };
 
         Ok(Stmt::Import(Import {
             kind,
             inline,
             path,
+            with,
             span: TokSpan::new(start, self.pos),
         }))
     }

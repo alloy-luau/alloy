@@ -745,8 +745,21 @@ Future.__index = Future
 
 -- The scheduler. Roblox provides `task`; the plain luau binary and the
 -- test VM do not, so a coroutine fallback runs a thread at once, runs a
--- deferred call at once, and treats a delay as no wait.
+-- deferred call at once, and treats a delay as no wait. For Lune and
+-- Lute the build writes a require of their task library on this line.
 local task_lib: any = task
+
+-- The platform of a build that has no scheduler. The build writes the
+-- name on this line for `[target] platform = "luau"`.
+local NO_SCHEDULER: string? = nil
+
+-- Raises where a wait cannot happen. A delay that runs at once would
+-- pass for one that waited.
+local function needs_scheduler(what: string)
+	if NO_SCHEDULER ~= nil then
+		error(`{what} needs a scheduler, and [target] platform is "{NO_SCHEDULER}"`, 3)
+	end
+end
 
 if task_lib == nil then
 	local function resume(thread: thread, ...)
@@ -775,6 +788,13 @@ if task_lib == nil then
 			coroutine.close(thread)
 		end,
 	}
+end
+
+-- The task library of Lute has no `cancel`. A thread that waits there
+-- closes as a coroutine does, and the scheduler lets it go.
+if task_lib.cancel == nil then
+	task_lib = table.clone(task_lib)
+	task_lib.cancel = coroutine.close
 end
 
 local PENDING, RESOLVED, REJECTED, CANCELLED = 0, 1, 2, 3
@@ -857,6 +877,7 @@ function Future.reject(err: any): Future<any>
 end
 
 function Future.delay(seconds: number): Future<nil>
+	needs_scheduler("Future.delay")
 	return alloy.future(function()
 		task_lib.wait(seconds)
 		return nil
@@ -3483,6 +3504,84 @@ function alloy.table_call(receiver: any, name: string, ...: any): ...any
 	return lib[name](receiver, ...)
 end
 
+-- A seed needs a generator of the std's own: `Random` is Roblox alone,
+-- and `math.randomseed` changes the state of the whole VM.
+
+--- `table.shuffle(t, seed)` puts the items of an array in a random
+--- order, in place. The same seed gives the same order on every
+--- platform. With no seed the order comes from `math.random`.
+function alloy.shuffle<T>(t: { T }, seed: number?)
+	if seed == nil then
+		for i = #t, 2, -1 do
+			local j = math.random(i)
+			t[i], t[j] = t[j], t[i]
+		end
+		return
+	end
+	-- ponytail: a Lehmer generator, 48271 mod 2^31 - 1. Each product
+	-- stays under 2^53, so a double holds it exactly. `state % i` has a
+	-- bias of about i / 2^31. Use Luau's own generator when its `table`
+	-- library has a `shuffle`.
+	local state = math.floor(seed) % 2147483646 + 1
+	for i = #t, 2, -1 do
+		state = state * 48271 % 2147483647
+		local j = state % i + 1
+		t[i], t[j] = t[j], t[i]
+	end
+end
+
+--- The bytes of a base64 text, for an import with `type = "bytes"`.
+--- The engine decodes where it has `EncodingService`. The loop is for
+--- a VM with no engine, such as a test runner.
+function alloy.from_base64(text: string): buffer
+	local found, service = pcall(function()
+		return (game :: any):GetService("EncodingService")
+	end)
+	if found and service then
+		local decoded, bytes = pcall(service.Base64Decode, service, buffer.fromstring(text))
+		if decoded then
+			return bytes
+		end
+	end
+	local function digit(c: number): number
+		if c >= 65 and c <= 90 then
+			return c - 65
+		elseif c >= 97 and c <= 122 then
+			return c - 71
+		elseif c >= 48 and c <= 57 then
+			return c + 4
+		elseif c == 43 then
+			return 62
+		elseif c == 47 then
+			return 63
+		end
+		-- `=` pads the last group, and its bits stay out of the size.
+		return 0
+	end
+	local len = #text
+	local pad = 0
+	if len > 0 and string.byte(text, len) == 61 then
+		pad += 1
+	end
+	if len > 1 and string.byte(text, len - 1) == 61 then
+		pad += 1
+	end
+	local size = len // 4 * 3 - pad
+	local out = buffer.create(size)
+	local at = 0
+	for i = 1, len - 3, 4 do
+		local a, b, c, d = string.byte(text, i, i + 3)
+		local n = digit(a) * 262144 + digit(b) * 4096 + digit(c) * 64 + digit(d)
+		for shift = 0, 2 do
+			if at < size then
+				buffer.writeu8(out, at, n // 256 ^ (2 - shift) % 256)
+				at += 1
+			end
+		end
+	end
+	return out
+end
+
 -- The row of `TableStd` for a receiver and the name of the call: `lib`
 -- for a plain table with no property of that name, `own` for the rest.
 type function __table_kind(T: type, N: type)
@@ -3822,9 +3921,17 @@ function alloy.destroy_after(target: Destroyable, seconds: number)
 		game:GetService("Debris"):AddItem(target :: any, seconds)
 		return
 	end
+	needs_scheduler("after")
 	task_lib.delay(seconds, function()
 		alloy.destroy(target)
 	end)
+end
+
+--- `after n do ... end` off Roblox, where `task` is no global: the
+--- block runs on the scheduler the runtime found.
+function alloy.after(seconds: number, block: () -> ())
+	needs_scheduler("after")
+	task_lib.delay(seconds, block)
 end
 
 function alloy.tests()
@@ -3843,11 +3950,7 @@ function alloy.drop(value: any)
 	if kind == "function" then
 		value()
 	elseif kind == "thread" then
-		if task then
-			task.cancel(value)
-		else
-			coroutine.close(value)
-		end
+		task_lib.cancel(value)
 	elseif kind == "RBXScriptConnection" then
 		value:Disconnect()
 	elseif kind == "Instance" then
@@ -3885,6 +3988,52 @@ end
 
 alloy.deferred = (deferred :: any) :: <A..., R...>(defers: { () -> () }, body: (A...) -> R..., A...) -> R...
 
+-- ---------------------------------------------------------------------------
+-- `@cfg`: the conditions a build cannot decide, read when the code runs.
+-- ---------------------------------------------------------------------------
+
+local testing = false
+
+--- `@cfg(server)` and the rest. Each asks RunService when it runs, so
+--- the module loads where `game` does not exist.
+alloy.cfg = {
+	server = function(): boolean
+		return game:GetService("RunService"):IsServer()
+	end,
+	client = function(): boolean
+		return game:GetService("RunService"):IsClient()
+	end,
+	studio = function(): boolean
+		return game:GetService("RunService"):IsStudio()
+	end,
+	edit = function(): boolean
+		return game:GetService("RunService"):IsEdit()
+	end,
+	running = function(): boolean
+		return game:GetService("RunService"):IsRunning()
+	end,
+	test = function(): boolean
+		return testing
+	end,
+}
+
+--- `alloy test` marks the run, so `@cfg(test)` holds in a spec.
+function alloy.set_testing(value: boolean)
+	testing = value
+end
+
+-- The size and the range of each wire width. `remote.luau` packs with
+-- them and `width.luau` wraps with them.
+local WIRE_SIZE = { u8 = 1, u16 = 2, u32 = 4, i8 = 1, i16 = 2, i32 = 4, f32 = 4, f64 = 8, bool = 1 }
+local WIRE_RANGE = {
+	u8 = { 0, 255 },
+	u16 = { 0, 65535 },
+	u32 = { 0, 4294967295 },
+	i8 = { -128, 127 },
+	i16 = { -32768, 32767 },
+	i32 = { -2147483648, 2147483647 },
+}
+
 -- What the modules beside this one read. The main module leaves it out,
 -- so it is no part of the runtime's surface.
 alloy.__internal = table.freeze({
@@ -3892,6 +4041,8 @@ alloy.__internal = table.freeze({
 	settle = settle,
 	new_future = new_future,
 	RESOLVED = RESOLVED,
+	WIRE_SIZE = WIRE_SIZE,
+	WIRE_RANGE = WIRE_RANGE,
 })
 
 return table.freeze(alloy)

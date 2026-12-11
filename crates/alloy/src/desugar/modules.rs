@@ -1,7 +1,8 @@
 //! Import, export, and module-return lowering.
 
 use alloy_syntax::ast::{
-    Block, DefaultExport, ExportList, Expr, Import, ImportKind, ImportSpec, Local, Stmt, TokSpan,
+    Block, CallArgs, DefaultExport, ExportList, Expr, Import, ImportKind, ImportSpec, Local, Stmt,
+    TableField, TokSpan,
 };
 
 use super::*;
@@ -21,6 +22,15 @@ fn runtime_type_params(name: &str) -> Option<String> {
             rest.trim_start().starts_with('=').then(String::new)
         }
     })
+}
+
+/// A quoted path without the extension of its file: `"./notes.md"`
+/// is `"./notes"`, the module the build writes for the file.
+pub(crate) fn stem_literal(literal: &str) -> String {
+    let quote = &literal[..1];
+    let bare = literal.trim_matches(['"', '\'']);
+
+    format!("{quote}{}{quote}", crate::data::stem_spec(bare))
 }
 
 /// The local an `export default <expr>` binds, when the expression is
@@ -444,6 +454,21 @@ impl<'s> Desugar<'s> {
     /// name: the first use carries the report, and its fix writes the
     /// import that covers every use.
     pub(crate) fn check_std_name(&mut self, at: TokSpan, name: &str) {
+        let platform = self.options.target.platform;
+
+        // A name of the `net` or `roblox` module that reaches the file
+        // with no import. An import of one reports on the import.
+        if !platform.is_roblox()
+            && crate::std_names::module_of(name)
+                .is_some_and(|m| crate::platform::ROBLOX_STD.contains(&m))
+            && !self.std_imports.contains(name)
+            && self.std_reported.insert(name.to_string())
+        {
+            self.diagnose(at, &crate::platform::message(name, platform));
+
+            return;
+        }
+
         if crate::std_names::is_std_name(name)
             && !self.options.std_globals.ambient(name)
             && !self.std_imports.contains(name)
@@ -458,13 +483,28 @@ impl<'s> Desugar<'s> {
     /// writes nothing. An alias writes a local and a type for it, and a
     /// star import binds the runtime itself, so `c.HashMap` reads both
     /// the value and the type.
+    ///
+    /// A name of a host module, `Fs` of `@alloy/std/fs`, is a local the
+    /// import binds: the runtime keeps those modules in a file of their
+    /// own, which the import requires. A platform with no host reports
+    /// the import.
     fn std_import(&mut self, i: &Import, spec: &str, module: &str) {
-        use crate::std_names::{MODULES, PREFIX};
+        use crate::std_names::{HOST_MODULES, HOST_VALUES, MODULES, PREFIX};
 
         let anchor = self.byte_start(i.span);
+        let platform = self.options.target.platform;
+        let hosted = crate::std_names::is_host_module(module);
+
+        if hosted && !platform.has_host() {
+            self.diagnose(i.path, &crate::platform::host_message(spec, platform));
+
+            return;
+        }
+
         let Some(names) = crate::std_names::names_in(module) else {
             let modules: Vec<String> = MODULES
                 .iter()
+                .chain(HOST_MODULES.iter().filter(|_| platform.has_host()))
                 .map(|(m, _)| format!("\"{PREFIX}/{m}\""))
                 .collect();
             let message = format!(
@@ -476,11 +516,22 @@ impl<'s> Desugar<'s> {
             return;
         };
         let mut lines: Vec<String> = Vec::new();
+        // The local that holds the host module, once a line binds it.
+        let mut host: Option<String> = None;
+        let host_path = luau_string(&crate::runtime::host_require(&self.options.std_require));
         let specs = match &i.kind {
             ImportKind::Namespace(n, specs) => {
                 let name = self.text_of(*n).to_string();
-                let std = self.require_text(&luau_string(&self.options.std_require));
+                let std = match hosted {
+                    true => self.require_text(&host_path),
+
+                    false => self.require_text(&luau_string(&self.options.std_require)),
+                };
                 lines.push(format!("local {name} = {std}"));
+
+                if hosted {
+                    host = Some(name);
+                }
 
                 specs
             }
@@ -512,6 +563,41 @@ impl<'s> Desugar<'s> {
                     None => format!("the std has no `{name}`"),
                 };
                 self.diagnose(s.name, &message);
+
+                continue;
+            }
+
+            if crate::std_names::host_module_of(&name).is_some() {
+                // Through the facade the name is what needs the host.
+                if !platform.has_host() {
+                    self.diagnose(s.name, &crate::platform::host_message(&name, platform));
+
+                    continue;
+                }
+
+                let from = match &host {
+                    Some(from) => from.clone(),
+
+                    None => {
+                        let from = self.next_import_temp();
+                        let std = self.require_text(&host_path);
+                        lines.push(format!("local {from} = {std}"));
+                        host = Some(from.clone());
+
+                        from
+                    }
+                };
+                let local = match s.alias {
+                    Some(alias) => self.text_of(alias).to_string(),
+
+                    None => name.clone(),
+                };
+                let word = match HOST_VALUES.contains(&name.as_str()) {
+                    true => "local",
+
+                    false => "type",
+                };
+                lines.push(format!("{word} {local} = {from}.{name}"));
 
                 continue;
             }
@@ -573,7 +659,6 @@ impl<'s> Desugar<'s> {
     /// value of each key it names, so the other keys stay out of the
     /// emit. A line that reports binds `nil`, so its names still exist.
     fn inline_import(&mut self, i: &Import, bare: &str) {
-        let anchor = self.byte_start(i.span);
         let doc = if crate::data::Format::of(bare).is_none() {
             Err("`import inline` reads a `.json` or `.toml` file".to_string())
         } else {
@@ -596,6 +681,14 @@ impl<'s> Desugar<'s> {
                 None
             }
         };
+
+        self.inline_values(i, bare, doc);
+    }
+
+    /// The `local` of an `import inline`, from the value of its file.
+    /// With no value, each name binds `nil`.
+    fn inline_values(&mut self, i: &Import, bare: &str, doc: Option<crate::data::Inline>) {
+        let anchor = self.byte_start(i.span);
 
         let (names, values): (Vec<String>, Vec<String>) = match &i.kind {
             ImportKind::Default(n) | ImportKind::Namespace(n, _) | ImportKind::Both(n, _) => {
@@ -646,6 +739,276 @@ impl<'s> Desugar<'s> {
         );
     }
 
+    /// Records a top-level import with the names it binds, so an
+    /// import that only tests read leaves the ship artifact.
+    fn note_top_import(&mut self, i: &Import) {
+        if self.options.tests || !self.at_top_level() {
+            return;
+        }
+
+        let names = self.import_names(i);
+        self.top_imports
+            .push((self.byte_start(i.span), self.byte_end(i.span), names));
+    }
+
+    /// Every name an import binds, in the order it writes them.
+    fn import_names(&self, i: &Import) -> Vec<String> {
+        let (head, specs) = match &i.kind {
+            ImportKind::Namespace(n, specs) | ImportKind::Both(n, specs) => (Some(*n), &specs[..]),
+
+            ImportKind::Default(n) => (Some(*n), &[][..]),
+
+            ImportKind::Named(specs) | ImportKind::TypeOnly(specs) => (None, &specs[..]),
+        };
+
+        head.into_iter()
+            .chain(specs.iter().map(|s| s.alias.unwrap_or(s.name)))
+            .map(|n| self.text_of(n).to_string())
+            .collect()
+    }
+
+    /// What an import type says of a file: the verdict the options
+    /// carry for the spec and the type, with its report made. `names`
+    /// spans the names of an import that binds more than a bare name.
+    /// `Err` when the import reports, and each name then binds `nil`.
+    pub(crate) fn import_read(
+        &mut self,
+        path: TokSpan,
+        names: Option<TokSpan>,
+        table: &Expr,
+        bare: &str,
+    ) -> Result<(String, Option<crate::import_types::FileImport>), ()> {
+        use crate::data::{Format, Read};
+
+        let Some(value) = alloy_syntax::ast::import_type(table, self.src, self.toks) else {
+            self.diagnose(table.span(), crate::import_types::WITH_KEYS);
+
+            return Err(());
+        };
+        let ty = self.text_of(value).trim_matches(['"', '\'']).to_string();
+        let read = Read::of(&ty);
+
+        // The extension of a document and the clause say one thing.
+        if let (Some(Read::Data(want)), Some(have)) = (read, Format::of(bare))
+            && want != have
+        {
+            let file = bare.rsplit('/').next().unwrap_or(bare);
+            self.diagnose(
+                value,
+                &format!(
+                    "type = \"{ty}\" reads {}, and {file} is {}",
+                    want.name(),
+                    have.name()
+                ),
+            );
+
+            return Err(());
+        }
+
+        if let (Some(Read::Text | Read::Bytes), Some(names)) = (read, names) {
+            self.diagnose(
+                names,
+                &format!("a {ty} import gives one value; bind it with a bare name"),
+            );
+
+            return Err(());
+        }
+
+        let found = self
+            .options
+            .file_imports
+            .iter()
+            .find(|f| f.spec == bare && f.ty == ty)
+            .cloned();
+
+        match found.as_ref().map(|f| &f.problem) {
+            Some(Some((on_type, message))) => {
+                let at = match on_type {
+                    true => value,
+
+                    false => path,
+                };
+                self.diagnose(at, message);
+
+                Err(())
+            }
+
+            // A compile with no project knows the built-in types alone.
+            None if read.is_none() => {
+                self.diagnose(
+                    value,
+                    &format!(
+                        "no import type \"{ty}\"; declare it in a .d.aly: declare module \"*\" with {{ type = \"{ty}\" }} from \"<decoder>\""
+                    ),
+                );
+
+                Err(())
+            }
+
+            _ => Ok((ty, found)),
+        }
+    }
+
+    /// The path that `import("./f", { with = { type = "text" } })`
+    /// requires, quoted. `None` for any other call, and with the
+    /// syntax flag off, where the call stays as written.
+    pub(crate) fn typed_import_call(&mut self, args: &CallArgs) -> Option<String> {
+        let CallArgs::Paren(list) = args else {
+            return None;
+        };
+        let [Expr::String(path), Expr::Table { fields, .. }] = &list[..] else {
+            return None;
+        };
+        let [
+            TableField::Named {
+                name,
+                value: table @ Expr::Table { .. },
+            },
+        ] = &fields[..]
+        else {
+            return None;
+        };
+
+        if self.text_of(*name) != "with"
+            || !self
+                .options
+                .fflags
+                .on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX)
+        {
+            return None;
+        }
+
+        let literal = self.text_of(*path);
+        let bare = literal.trim_matches(['"', '\'']);
+
+        Some(match self.import_read(*path, None, table, bare) {
+            Ok((ty, _))
+                if !crate::import_types::own_module(&self.options.file_imports, bare, &ty) =>
+            {
+                crate::data::strip_literal(literal)
+            }
+
+            _ => stem_literal(literal),
+        })
+    }
+
+    /// `import notes from "./notes.md" with { type = "text" }`: a
+    /// `require` of the module the build writes for the file, under the
+    /// stem of the file. `import inline` writes the value in place.
+    /// False for a `.json` or `.toml` import whose clause says what the
+    /// extension says: the import lowers as it does with no clause.
+    fn typed_import(&mut self, i: &Import, table: &Expr, bare: &str) -> bool {
+        let anchor = self.byte_start(i.span);
+        // The names between `import` and `from`.
+        let names = (!matches!(i.kind, ImportKind::Default(_))).then(|| {
+            TokSpan::new(
+                i.span.start as usize + 1 + i.inline.is_some() as usize,
+                i.path.start as usize - 1,
+            )
+        });
+        let Ok((ty, found)) = self.import_read(i.path, names, table, bare) else {
+            // A line that reports binds `nil`, so its names still exist.
+            let nil = self.any_cast("nil");
+            self.generate(
+                anchor,
+                &format!("local {} = {nil}", self.import_names(i).join(", ")),
+            );
+
+            return true;
+        };
+        let found = found.as_ref();
+
+        if i.inline.is_some() {
+            let doc = found.and_then(|f| f.inline.clone());
+
+            match &doc {
+                // The bytes decode through the runtime.
+                Some(doc) if doc.whole.starts_with("__alloy.") => {
+                    self.std();
+                }
+
+                Some(_) => {}
+
+                None => self.diagnose(i.path, &format!("no file at `{bare}`")),
+            }
+
+            self.inline_values(i, bare, doc);
+
+            return true;
+        }
+
+        if !crate::import_types::own_module(&self.options.file_imports, bare, &ty) {
+            return false;
+        }
+
+        self.note_top_import(i);
+
+        let target = self.require_literal(&stem_literal(self.text_of(i.path)));
+        // With the analysis flag off the checker reads the value as
+        // `any`.
+        let typed = self
+            .options
+            .fflags
+            .on(&crate::fflags::IMPORT_ATTRIBUTES_ANALYSIS);
+        let (module, specs) = match &i.kind {
+            ImportKind::Default(n) => (Some(*n), &[][..]),
+
+            ImportKind::Namespace(n, specs) | ImportKind::Both(n, specs) => (Some(*n), &specs[..]),
+
+            ImportKind::Named(specs) | ImportKind::TypeOnly(specs) => (None, &specs[..]),
+        };
+
+        if specs.iter().any(|s| s.is_type || s.is_attribute) {
+            self.diagnose(i.span, "a data file has no types and no attributes");
+        }
+
+        let mut text = String::new();
+        let whole = match module {
+            Some(n) => {
+                let name = self.text_of(n).to_string();
+                let req = self.require_text(&target);
+                let req = match typed {
+                    true => req,
+
+                    false => self.any_cast(&req),
+                };
+                text.push_str(&format!("local {name} = {req}"));
+
+                name
+            }
+
+            None => {
+                let temp = self.hoist_import(&target, anchor);
+
+                match typed {
+                    true => temp,
+
+                    false => self.any_cast(&temp),
+                }
+            }
+        };
+
+        if !specs.is_empty() {
+            let names: Vec<&str> = specs
+                .iter()
+                .map(|s| self.text_of(s.alias.unwrap_or(s.name)))
+                .collect();
+            let values: Vec<String> = specs
+                .iter()
+                .map(|s| format!("{whole}.{}", self.text_of(s.name)))
+                .collect();
+            text.push_str(&format!(
+                " local {} = {}",
+                names.join(", "),
+                values.join(", ")
+            ));
+        }
+
+        self.generate(anchor, text.trim_start());
+
+        true
+    }
+
     pub(crate) fn import_stmt(&mut self, i: &Import) {
         let anchor = self.byte_start(i.span);
         // The spec as written: `strip_literal` drops a data extension,
@@ -656,6 +1019,34 @@ impl<'s> Desugar<'s> {
         // index is built under: the spec the source wrote.
         let target = self.require_literal(&spec);
         let bare = spec.trim_matches(['"', '\'']);
+        let attributes = self
+            .options
+            .fflags
+            .on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX);
+
+        if let Some(table) = &i.with {
+            if !attributes {
+                self.diagnose(
+                    TokSpan::new(
+                        table.span().start as usize - 1,
+                        table.span().start as usize,
+                    ),
+                    &format!(
+                        "`with` on an import is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
+                        crate::fflags::IMPORT_ATTRIBUTES_SYNTAX.name
+                    ),
+                );
+            } else if self.typed_import(i, table, bare) {
+                return;
+            }
+        } else if attributes
+            && let Some((_, ty)) = self.options.non_modules.iter().find(|(s, _)| s == bare)
+        {
+            self.diagnose(
+                i.path,
+                &format!("{spec} is no module. Import it with with {{ type = \"{ty}\" }}"),
+            );
+        }
 
         if i.inline.is_some() {
             self.inline_import(i, bare);
@@ -679,24 +1070,7 @@ impl<'s> Desugar<'s> {
             return;
         }
 
-        if !self.options.tests && self.at_top_level() {
-            let (head, specs) = match &i.kind {
-                ImportKind::Namespace(n, specs) | ImportKind::Both(n, specs) => {
-                    (Some(*n), &specs[..])
-                }
-
-                ImportKind::Default(n) => (Some(*n), &[][..]),
-
-                ImportKind::Named(specs) | ImportKind::TypeOnly(specs) => (None, &specs[..]),
-            };
-            let names = head
-                .into_iter()
-                .chain(specs.iter().map(|s| s.alias.unwrap_or(s.name)))
-                .map(|n| self.text_of(n).to_string())
-                .collect();
-            self.top_imports
-                .push((anchor, self.byte_end(i.span), names));
-        }
+        self.note_top_import(i);
 
         match &i.kind {
             // `import * as M from "p"`, and `import * as M, { a }`,

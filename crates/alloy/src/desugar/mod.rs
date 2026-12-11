@@ -40,6 +40,7 @@ pub(crate) mod namespaces;
 mod pipes;
 mod remotes;
 pub mod statements;
+pub mod statics;
 mod structs;
 mod type_functions;
 mod types;
@@ -112,6 +113,12 @@ pub struct EmitOptions {
     pub ship_only: bool,
     /// `[fflags]`: the flags that change the emit. See `crate::fflags`.
     pub fflags: crate::fflags::FFlags,
+    /// The source belongs to a package the project depends on: another
+    /// project builds it, or it sits in a package store. Its author
+    /// wrote it for a compiler that asked for no `static`, and the
+    /// project cannot edit it, so the reports that ask for the word
+    /// stay off. See `crate::build::in_package_store`.
+    pub dependency: bool,
     /// Extensions declared anywhere in the project, so a call by one of
     /// their names routes through the dispatcher in every file, not only
     /// in the file that declares the impl.
@@ -131,6 +138,10 @@ pub struct EmitOptions {
     /// file that holds no impl of the struct. See
     /// `crate::extensions::project_impls`.
     pub foreign_privates: Vec<(String, Vec<String>)>,
+    /// The `static const` members of the structs of the project, each
+    /// as `Wallet.MAX`, so a write from a file that imports the struct
+    /// reports. See `crate::extensions::project_impls`.
+    pub foreign_static_consts: Vec<String>,
     /// The limits of the complexity lints.
     pub thresholds: crate::lint::Thresholds,
     /// The byte ranges of the compiled text that an ingot's transform
@@ -160,6 +171,22 @@ pub struct EmitOptions {
     /// The document of each `import inline` line, by its spec. See
     /// `crate::modules::import_inline_data`.
     pub import_inline_data: Vec<(String, Result<crate::data::Inline, String>)>,
+    /// The project root, for the path of a file that a `declare
+    /// module` pattern matches and a decoder takes.
+    pub project_root: Option<std::path::PathBuf>,
+    /// Every `declare module` of the project. See
+    /// `crate::import_types::project`.
+    pub import_declarations: std::sync::Arc<Vec<crate::import_types::Declared>>,
+    /// Each import with a `with` clause, by its spec and type. See
+    /// `crate::import_types::file_imports`.
+    pub file_imports: Vec<crate::import_types::FileImport>,
+    /// Each import with no clause whose path names a file that is no
+    /// module, with the type to write. See
+    /// `crate::import_types::non_modules`.
+    pub non_modules: Vec<(String, &'static str)>,
+    /// For a `.d.aly`: what is wrong with each `declare module`, by
+    /// the byte where the declaration starts.
+    pub declare_problems: Vec<(u32, String)>,
     /// The enums the imported modules declare, with their variants and
     /// payload counts. A `match` over an imported enum covers it.
     /// See `crate::modules::import_enums`.
@@ -261,6 +288,9 @@ pub struct EmitOptions {
     /// The check artifact goes to Luau's new solver, `[flux] new_solver`.
     /// A type that only one solver reads right picks its form by it.
     pub new_solver: bool,
+    /// `[target]`: the platform the file builds for, and the Luau
+    /// release the ship artifact must parse on. See `crate::platform`.
+    pub target: crate::config::TargetConfig,
 }
 
 /// What a call of a message reads off its declaration, in the file
@@ -369,7 +399,8 @@ pub struct ContractGap {
 
 pub use actors::{ParallelMove, parallel_move};
 pub use attributes::signature_ret_type;
-pub use contracts::{element_type, is_string_union};
+pub(crate) use contracts::require_of;
+pub use contracts::{Condition, Value, element_type, is_string_union};
 pub use statements::{names_a_future, pattern_type, signature_with_pattern_types};
 
 /// One `requires` clause of an attribute contract, as the prescan keeps
@@ -389,6 +420,21 @@ pub struct Require {
     /// A function's parameter list as the clause writes it, `(self)`, or
     /// a field's type. Empty when the clause states no shape.
     pub shape: String,
+    /// The condition after `where`, as the source writes it and as the
+    /// fold reads it. `None` for a clause that applies at every use.
+    pub condition: Option<(String, Condition)>,
+}
+
+/// The clauses that hold at one use of an attribute whose contract
+/// carries a condition. The hover of the attribute lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractUse {
+    /// The byte range of the attribute.
+    pub start: u32,
+    pub end: u32,
+    /// One clause per entry, `private field test: number`, with `each`
+    /// expanded.
+    pub clauses: Vec<String>,
 }
 
 pub use structs::RENAME_STYLES;
@@ -516,10 +562,12 @@ impl Default for EmitOptions {
             check: false,
             ship_only: false,
             fflags: crate::fflags::FFlags::default(),
+            dependency: false,
             extensions: Vec::new(),
             std_globals: crate::std_names::Globals::All,
             foreign_impls: Vec::new(),
             foreign_privates: Vec::new(),
+            foreign_static_consts: Vec::new(),
             thresholds: crate::lint::Thresholds::default(),
             generated: Vec::new(),
             tests: false,
@@ -528,6 +576,11 @@ impl Default for EmitOptions {
             import_types: Vec::new(),
             import_inline_types: Vec::new(),
             import_inline_data: Vec::new(),
+            project_root: None,
+            import_declarations: Default::default(),
+            file_imports: Vec::new(),
+            non_modules: Vec::new(),
+            declare_problems: Vec::new(),
             import_enums: Vec::new(),
             import_remotes: Vec::new(),
             import_messages: Vec::new(),
@@ -552,6 +605,7 @@ impl Default for EmitOptions {
             markup: crate::naming::Markup::default(),
             attribute_types: Vec::new(),
             new_solver: true,
+            target: crate::config::TargetConfig::default(),
         }
     }
 }
@@ -576,6 +630,8 @@ pub struct Rendered {
     pub tests: Vec<(String, bool)>,
     /// The members an attribute contract asked for and did not find.
     pub contract_gaps: Vec<ContractGap>,
+    /// See [`crate::Output::contract_uses`].
+    pub contract_uses: Vec<ContractUse>,
     /// See [`crate::Output::pipe_ops`].
     pub pipe_ops: Vec<(u32, String)>,
     /// See [`crate::Output::emit_layout`].
@@ -819,6 +875,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         enum_payloads: HashMap::new(),
         impl_methods: HashMap::new(),
         contract_gaps: Vec::new(),
+        contract_uses: Vec::new(),
         pipe_topics: Vec::new(),
         pipe_next: 0,
         comp_next: 0,
@@ -848,6 +905,8 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         self_dispatch: HashSet::new(),
         trait_required: HashMap::new(),
         struct_fields: HashMap::new(),
+        struct_statics: HashMap::new(),
+        static_members: options.fflags.on(&crate::fflags::STATIC_MEMBERS_SYNTAX),
         generic_types: HashSet::new(),
         struct_methods: HashMap::new(),
         impl_generics: HashMap::new(),
@@ -859,6 +918,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         ext_methods: HashSet::new(),
         table_std: options.fflags.on(&crate::fflags::TABLE_STD_INHERITANCE),
         string_std: options.fflags.on(&crate::fflags::STRING_METHODS),
+        table_shuffle: options.fflags.on(&crate::fflags::TABLE_SHUFFLE),
         ext_statics: HashMap::new(),
         self_type: None,
         ext_primitive: HashMap::new(),
@@ -1132,6 +1192,7 @@ pub fn render(src: &str, toks: &[Tok], chunk: &Chunk, options: &EmitOptions) -> 
         ext_used: d.ext_hit,
         tests: d.test_names,
         contract_gaps: d.contract_gaps,
+        contract_uses: d.contract_uses,
         pipe_ops: d.pipe_ops,
         emit_layout: d.emit_layout,
         contract_names: d.contract_names,
@@ -1746,6 +1807,8 @@ struct Desugar<'s> {
     /// source order. The report names each one; this is what the editor
     /// writes in.
     contract_gaps: Vec<ContractGap>,
+    /// See [`crate::Output::contract_uses`].
+    contract_uses: Vec<ContractUse>,
     /// The piped value of each `|>` whose body is rendering, innermost
     /// last.
     pipe_topics: Vec<pipes::Topic>,
@@ -1832,6 +1895,11 @@ struct Desugar<'s> {
     /// Declared struct fields by struct name: field name and whether it
     /// carries a default.
     struct_fields: HashMap<String, Vec<(String, bool)>>,
+    /// The `static` members of each struct, by struct name: the name of
+    /// each one.
+    struct_statics: HashMap<String, Vec<String>>,
+    /// `AlloyExperimentalStaticMembersSyntax` is on.
+    static_members: bool,
     /// Structs and enums declared with type parameters: their alias
     /// needs arguments, so the check artifact leaves `self` untyped
     /// there and casts no value to the bare name.
@@ -1868,6 +1936,8 @@ struct Desugar<'s> {
     table_std: bool,
     /// The same for a name of `STRING_METHODS`.
     string_std: bool,
+    /// Whether `table.shuffle` is the std's function.
+    table_shuffle: bool,
     /// Foreign types with statics declared on them: `Vector3.zero()`.
     ext_statics: HashMap<String, HashSet<String>>,
     /// The type an untyped `self` parameter gets while a foreign impl
@@ -2555,7 +2625,9 @@ pub(crate) fn stmt_children(s: &Stmt) -> Vec<Child<'_>> {
         Stmt::Struct(st) => st
             .fields
             .iter()
-            .filter_map(|f| f.default.as_ref().map(Child::Expr))
+            .filter_map(|f| f.default.as_ref())
+            .chain(st.statics.iter().filter_map(|s| s.value.as_ref()))
+            .map(Child::Expr)
             .collect(),
 
         Stmt::Trait(t) => t
@@ -2654,7 +2726,15 @@ fn stmts_non_value_spans(stmts: &[Stmt], out: &mut Vec<TokSpan>) {
 
             Stmt::Declare(d) => out.push(d.span),
 
-            Stmt::Struct(d) => out.extend(d.fields.iter().flat_map(|f| [f.name, f.ty])),
+            Stmt::Struct(d) => {
+                out.extend(d.fields.iter().flat_map(|f| [f.name, f.ty]));
+                out.extend(
+                    d.statics
+                        .iter()
+                        .flat_map(|s| [Some(s.name), s.ty])
+                        .flatten(),
+                );
+            }
 
             Stmt::Interface(d) => out.extend(d.fields.iter().flat_map(|f| [f.name, f.ty])),
 

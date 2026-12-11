@@ -11,6 +11,10 @@ attribute at run time the way it always did.
 argument is already a literal the compiler reads, which is what makes
 `Attributes.get` and `@ratelimit(5)` work, so the expansion is a read of
 a constant. It runs no user code.
+
+`where <condition>` keeps a clause for the uses the condition holds at.
+The condition reads the parameters of the attribute and literals, so the
+compiler folds it from the arguments of each use the same way.
 */
 
 use alloy_syntax::ast::{
@@ -19,6 +23,355 @@ use alloy_syntax::ast::{
 };
 
 use super::*;
+
+/// What a literal, or a parameter at one use, gives a contract condition.
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+pub enum Value {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    /// A list argument, by its count of entries. `#list` reads it.
+    List(usize),
+}
+
+impl Value {
+    /// The kind of the value, in the word a parameter type writes.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Bool(_) => "boolean",
+
+            Self::Number(_) => "number",
+
+            Self::Text(_) => "string",
+
+            Self::List(_) => "list",
+        }
+    }
+}
+
+/*
+The condition of a `where`, as the fold reads it.
+
+The grammar is these five nodes and no other, so the fold is one match
+and no interpreter. `and`, `or`, and the six comparisons share a node.
+*/
+#[derive(Debug, Clone, PartialEq)]
+pub enum Condition {
+    /// A parameter of the attribute, by its name.
+    Param(String),
+    /// `#list`: the count of a list parameter.
+    Count(String),
+    Literal(Value),
+    Not(Box<Condition>),
+    Binary(Box<Condition>, String, Box<Condition>),
+}
+
+impl Condition {
+    /// The value of the condition, with `value` for what the use gives
+    /// each parameter. `None` when a parameter has no literal there, or
+    /// when an operator does not take the kind it gets.
+    fn fold(&self, value: &impl Fn(&str) -> Option<Value>) -> Option<Value> {
+        let truth = |c: &Self| match c.fold(value)? {
+            Value::Bool(b) => Some(b),
+
+            _ => None,
+        };
+
+        Some(match self {
+            Self::Param(p) => value(p)?,
+
+            Self::Count(p) => match value(p)? {
+                Value::List(n) => Value::Number(n as f64),
+
+                _ => return None,
+            },
+
+            Self::Literal(v) => v.clone(),
+
+            Self::Not(c) => Value::Bool(!truth(c)?),
+
+            Self::Binary(l, op, r) => Value::Bool(match op.as_str() {
+                "and" => truth(l)? && truth(r)?,
+
+                "or" => truth(l)? || truth(r)?,
+
+                "==" => l.fold(value)? == r.fold(value)?,
+
+                "~=" => l.fold(value)? != r.fold(value)?,
+
+                op => {
+                    let (l, r) = (l.fold(value)?, r.fold(value)?);
+                    // A number orders against a number and a string
+                    // against a string, as in Luau.
+                    let order = (l.kind() == r.kind())
+                        .then(|| l.partial_cmp(&r))
+                        .flatten()?;
+
+                    match op {
+                        "<" => order.is_lt(),
+
+                        "<=" => order.is_le(),
+
+                        ">" => order.is_gt(),
+
+                        _ => order.is_ge(),
+                    }
+                }
+            }),
+        })
+    }
+
+    /// Each parameter the condition reads, with the kind it reads it
+    /// as: `boolean` for a name alone, `list` under `#`, and the kind
+    /// of the literal a comparison sets beside the name.
+    pub(crate) fn reads<'c>(&'c self, out: &mut Vec<(&'c str, &'static str)>) {
+        match self {
+            Self::Param(p) => out.push((p, "boolean")),
+
+            Self::Count(p) => out.push((p, "list")),
+
+            Self::Literal(_) => {}
+
+            Self::Not(c) => c.reads(out),
+
+            Self::Binary(l, _, r) => match (&**l, &**r) {
+                (Self::Param(p), Self::Literal(v)) | (Self::Literal(v), Self::Param(p)) => {
+                    out.push((p, v.kind()));
+                }
+
+                _ => {
+                    l.reads(out);
+                    r.reads(out);
+                }
+            },
+        }
+    }
+}
+
+/// A report on one node of a condition: where, and what it says.
+type Unread = (TokSpan, String);
+
+/*
+The condition one `where` writes, or the report for a form the fold does
+not read.
+
+A condition is a boolean parameter, a comparison, or `not`, `and`, `or`,
+and parentheses over those. Every other expression is an error at the
+declaration, so no use of the attribute meets a clause it cannot fold.
+*/
+pub(crate) fn condition_of<'a, F: Fn(TokSpan) -> &'a str>(
+    e: &Expr,
+    params: &[&str],
+    text: &F,
+) -> Result<Condition, Unread> {
+    match e {
+        Expr::Paren { inner, .. } => condition_of(inner, params, text),
+
+        Expr::Unary { op, operand, .. } if text(*op) == "not" => Ok(Condition::Not(Box::new(
+            condition_of(operand, params, text)?,
+        ))),
+
+        Expr::Binary { op, lhs, rhs, .. } if matches!(text(*op), "and" | "or") => {
+            Ok(Condition::Binary(
+                Box::new(condition_of(lhs, params, text)?),
+                text(*op).to_string(),
+                Box::new(condition_of(rhs, params, text)?),
+            ))
+        }
+
+        Expr::Binary { op, lhs, rhs, .. }
+            if matches!(text(*op), "==" | "~=" | "<" | "<=" | ">" | ">=") =>
+        {
+            let l = operand_of(lhs, params, text)?;
+            let r = operand_of(rhs, params, text)?;
+            // One side is the literal. A count is a number, so the
+            // literal beside it is one too.
+            let fits = match (&l, &r) {
+                (Condition::Literal(_), Condition::Literal(_)) => false,
+
+                (Condition::Count(_), Condition::Literal(v))
+                | (Condition::Literal(v), Condition::Count(_)) => v.kind() == "number",
+
+                (Condition::Literal(_), _) | (_, Condition::Literal(_)) => true,
+
+                _ => false,
+            };
+
+            match fits {
+                true => Ok(Condition::Binary(
+                    Box::new(l),
+                    text(*op).to_string(),
+                    Box::new(r),
+                )),
+
+                false => Err((
+                    e.span(),
+                    format!(
+                        "a contract condition compares a parameter with a literal of its kind; `{}` does not",
+                        text(e.span())
+                    ),
+                )),
+            }
+        }
+
+        _ => match operand_of(e, params, text)? {
+            param @ Condition::Param(_) => Ok(param),
+
+            _ => Err((
+                e.span(),
+                format!(
+                    "a contract condition takes a boolean parameter or a comparison; `{}` is neither",
+                    text(e.span())
+                ),
+            )),
+        },
+    }
+}
+
+/// One side of a comparison: a parameter, the count of one, or a
+/// literal. The report for any other expression says what it is.
+fn operand_of<'a, F: Fn(TokSpan) -> &'a str>(
+    e: &Expr,
+    params: &[&str],
+    text: &F,
+) -> Result<Condition, Unread> {
+    let what = match e {
+        Expr::Paren { inner, .. } => return operand_of(inner, params, text),
+
+        Expr::Name(n) if params.contains(&text(*n)) => {
+            return Ok(Condition::Param(text(*n).to_string()));
+        }
+
+        Expr::Name(_) => "no parameter",
+
+        Expr::Unary { op, operand, .. } if text(*op) == "#" => {
+            match operand_of(operand, params, text)? {
+                Condition::Param(p) => return Ok(Condition::Count(p)),
+
+                _ => "neither",
+            }
+        }
+
+        Expr::Call { .. } => "a call",
+
+        Expr::Index { .. } => "an index",
+
+        Expr::Table { .. } | Expr::Array { .. } => "a table",
+
+        _ => match literal_value(e, text) {
+            Some(v) => return Ok(Condition::Literal(v)),
+
+            None => "neither",
+        },
+    };
+
+    Err((
+        e.span(),
+        format!(
+            "a contract condition reads the attribute's parameters and literals; `{}` is {what}",
+            text(e.span())
+        ),
+    ))
+}
+
+/// The value of a literal: `true`, `10`, `-1`, `"server"`, or a list,
+/// which a condition reads by its count. `None` for every other
+/// expression.
+pub(crate) fn literal_value<'a>(e: &Expr, text: &impl Fn(TokSpan) -> &'a str) -> Option<Value> {
+    match e {
+        Expr::True(_) => Some(Value::Bool(true)),
+
+        Expr::False(_) => Some(Value::Bool(false)),
+
+        Expr::Number(n) => {
+            let digits = text(*n).replace('_', "").to_ascii_lowercase();
+            let whole = |digits: &str, radix| u64::from_str_radix(digits, radix).ok();
+
+            match (digits.strip_prefix("0x"), digits.strip_prefix("0b")) {
+                (Some(hex), _) => whole(hex, 16).map(|n| n as f64),
+
+                (_, Some(bits)) => whole(bits, 2).map(|n| n as f64),
+
+                _ => digits.parse().ok(),
+            }
+            .map(Value::Number)
+        }
+
+        Expr::String(s) => crate::data::literal_text(text(*s)).map(Value::Text),
+
+        Expr::Unary { op, operand, .. } if text(*op) == "-" => {
+            match literal_value(operand, text)? {
+                Value::Number(n) => Some(Value::Number(-n)),
+
+                _ => None,
+            }
+        }
+
+        Expr::Array { items, .. } => Some(Value::List(items.len())),
+
+        _ => None,
+    }
+}
+
+/// The kind of value a parameter of one type holds, in the word
+/// [`Value::kind`] gives. Empty for a type the fold cannot read, an
+/// enum among them.
+pub(crate) fn kind_of_type(ty: &str) -> &'static str {
+    match ty.trim() {
+        "boolean" => "boolean",
+
+        "number" => "number",
+
+        "string" => "string",
+
+        t if is_list_type(t) => "list",
+
+        t if is_string_union(t) => "string",
+
+        _ => "",
+    }
+}
+
+/*
+One `requires` clause of an attribute declaration, as the check keeps
+it. `text` reads a span of the file that declares the attribute, which
+is this file or a module an import names.
+
+`None` for a clause whose condition the fold cannot read. The
+declaration reports it, and the clause asks for nothing.
+*/
+pub(crate) fn require_of<'a>(
+    a: &AttributeDecl,
+    c: &RequireClause,
+    text: &impl Fn(TokSpan) -> &'a str,
+) -> Option<Require> {
+    let (member, each) = match c.member {
+        RequireMember::Name(n) => (text(n).to_string(), false),
+
+        RequireMember::Each(n) => (text(n).to_string(), true),
+    };
+    let params: Vec<&str> = a.params.iter().map(|p| text(p.name)).collect();
+    let condition = match &c.condition {
+        Some(e) => Some((
+            text(e.span()).to_string(),
+            condition_of(e, &params, text).ok()?,
+        )),
+
+        None => None,
+    };
+
+    Some(Require {
+        private: c.visibility.map(|v| text(v) == "private"),
+        kind: text(c.kind).to_string(),
+        member,
+        each,
+        shape: c
+            .shape
+            .map(|s| text(s).trim().to_string())
+            .unwrap_or_default(),
+        condition,
+    })
+}
 
 /// One member of the thing an attribute sits on, as the check reads it.
 #[derive(Debug, Clone)]
@@ -59,27 +412,6 @@ pub(crate) const CONTRACT_TARGETS: &[&str] = &[
 ];
 
 impl<'s> Desugar<'s> {
-    /// One `requires` clause of an attribute declaration, as the check
-    /// keeps it.
-    pub(crate) fn require_of(&self, c: &RequireClause) -> Require {
-        let (member, each) = match c.member {
-            RequireMember::Name(n) => (self.text_of(n).to_string(), false),
-
-            RequireMember::Each(n) => (self.text_of(n).to_string(), true),
-        };
-
-        Require {
-            private: c.visibility.map(|v| self.text_of(v) == "private"),
-            kind: self.text_of(c.kind).to_string(),
-            member,
-            each,
-            shape: c
-                .shape
-                .map(|s| self.text_of(s).trim().to_string())
-                .unwrap_or_default(),
-        }
-    }
-
     /*
     The `requires` clauses of one `attribute` declaration, against the
     declaration itself.
@@ -153,6 +485,67 @@ impl<'s> Desugar<'s> {
                 }
             }
         }
+
+        let names: Vec<&str> = params.iter().map(|(p, _)| p.as_str()).collect();
+
+        for c in &a.requires {
+            let Some(e) = &c.condition else {
+                continue;
+            };
+
+            if !self.conditions_on() {
+                let message = format!(
+                    "`where` on a `requires` clause is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
+                    crate::fflags::CONDITIONAL_CONTRACTS_SYNTAX.name
+                );
+                // The `where` is the token in front of the condition.
+                let at = e.span().start as usize - 1;
+                self.diagnose(TokSpan::new(at, at + 1), &message);
+
+                continue;
+            }
+
+            let condition = match condition_of(e, &names, &|s| self.text_of(s)) {
+                Ok(condition) => condition,
+
+                Err((at, message)) => {
+                    self.diagnose(at, &message);
+
+                    continue;
+                }
+            };
+            let mut reads = Vec::new();
+            condition.reads(&mut reads);
+
+            // A parameter with a type holds one kind of value, and the
+            // condition has to read it as that kind. A mismatch folds to
+            // no answer at every use, so the declaration reports it.
+            for (name, want) in reads {
+                let Some(ty) = params
+                    .iter()
+                    .find(|(p, _)| p == name)
+                    .and_then(|(_, t)| t.as_deref())
+                else {
+                    continue;
+                };
+                let read = through_aliases(ty, |n| self.alias_values.get(n).map(String::as_str));
+
+                if kind_of_type(&read) != want {
+                    let message = format!(
+                        "a contract condition reads `{name}` as a {want}; `{name}` is {} `{ty}`",
+                        super::article(ty)
+                    );
+                    self.diagnose(e.span(), &message);
+                }
+            }
+        }
+    }
+
+    /// Whether the flag of the contract condition is on.
+    pub(crate) fn conditions_on(&self) -> bool {
+        self.options
+            .fflags
+            .on(&crate::fflags::CONDITIONAL_CONTRACTS_SYNTAX)
     }
 
     /*
@@ -177,7 +570,17 @@ impl<'s> Desugar<'s> {
                 continue;
             }
 
-            for want in self.contract_clauses(a, &decl) {
+            let clauses = self.contract_clauses(a, &decl);
+
+            if self.conditions_on() && decl.requires.iter().any(|c| c.condition.is_some()) {
+                self.contract_uses.push(ContractUse {
+                    start: self.byte_start(a.span),
+                    end: self.byte_end(a.span),
+                    clauses: clauses.iter().map(clause_text).collect(),
+                });
+            }
+
+            for want in clauses {
                 self.check_one_clause(a.span, &name, owner, members, &want);
             }
         }
@@ -250,11 +653,24 @@ impl<'s> Desugar<'s> {
     A clause over a parameter the use leaves empty asks for nothing. That
     is the point of `each`: `lifecycles = [ Start ]` asks for one member
     and `lifecycles = []` asks for none.
+
+    A clause with a `where` stays only when its condition folds to true
+    for this use. With `each` the condition covers every entry.
     */
     fn contract_clauses(&self, a: &Attr, decl: &AttrDecl) -> Vec<Require> {
         let mut out = Vec::new();
+        let conditions = self.conditions_on();
 
         for c in &decl.requires {
+            // With the flag off the declaration reports the `where`,
+            // and its clause asks for nothing.
+            if let Some((_, condition)) = &c.condition
+                && (!conditions
+                    || condition.fold(&|p| self.param_value(a, decl, p)) != Some(Value::Bool(true)))
+            {
+                continue;
+            }
+
             if !c.each {
                 out.push(c.clone());
 
@@ -271,6 +687,31 @@ impl<'s> Desugar<'s> {
         }
 
         out
+    }
+
+    /*
+    The value one use gives a parameter: the literal it writes, or the
+    default of the declaration when it writes none.
+
+    `None` for an argument that is no literal, and for a parameter with
+    no argument and no default. The argument check reports both.
+    */
+    fn param_value(&self, a: &Attr, decl: &AttrDecl, param: &str) -> Option<Value> {
+        let at = decl.params.iter().position(|(p, _)| p == param)?;
+
+        if let Some(arg) = self.attr_slots(a, Some(decl)).get(at).copied().flatten() {
+            return literal_value(arg, &|s| self.text_of(s));
+        }
+
+        // The default is source text, and may come from another file,
+        // so it parses on its own.
+        let source = format!("return {}", decl.defaults.get(at)?.as_ref()?);
+        let parsed = alloy_syntax::parse_one(&source).ok()?;
+        let Some(Stmt::Return(r)) = parsed.chunk.block.stmts.first() else {
+            return None;
+        };
+
+        literal_value(r.values.first()?, &|s| s.text(&source, &parsed.lexed.toks))
     }
 
     /*
@@ -502,12 +943,20 @@ impl<'s> Desugar<'s> {
 
                 None => "",
             };
-            let message = format!(
-                "`@{attr}` requires a {visibility}{} `{}`; `{}` declares none",
-                want.kind,
-                member_sketch(want),
-                shown
-            );
+            let message = match &want.condition {
+                Some((condition, _)) => format!(
+                    "`@{attr}` asks for `{}` when `{condition}` is true; `{shown}` has no `{}`",
+                    clause_text(want),
+                    want.member
+                ),
+
+                None => format!(
+                    "`@{attr}` requires a {visibility}{} `{}`; `{}` declares none",
+                    want.kind,
+                    member_sketch(want),
+                    shown
+                ),
+            };
             self.diagnose(at, &message);
             self.note_gap(at, attr, owner, want);
 
@@ -697,6 +1146,20 @@ fn member_sketch(want: &Require) -> String {
 
         _ => format!("{}: {}", want.member, want.shape),
     }
+}
+
+/// One clause as a hover and a report write it: `private field test:
+/// number`, the clause with no `requires` and no `where`.
+fn clause_text(want: &Require) -> String {
+    let visibility = match want.private {
+        Some(true) => "private ",
+
+        Some(false) => "public ",
+
+        None => "",
+    };
+
+    format!("{visibility}{} {}", want.kind, member_sketch(want))
 }
 
 /// The shape of a member, spelled the way its kind writes it.

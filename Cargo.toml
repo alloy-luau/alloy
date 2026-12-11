@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/alloy", "crates/alloy-syntax", "crates/alloy-lsp", "crates/alloy-ingot", "crates/alloy-web", "crates/luaux"]
+members = ["crates/alloy", "crates/alloy-syntax", "crates/alloy-ingot", "crates/alloy-web", "crates/luaux"]
 # `cargo run` with no `-p` runs the `alloy` command.
 default-members = ["crates/alloy"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0-rc"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"

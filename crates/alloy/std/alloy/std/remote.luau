@@ -1,5 +1,5 @@
 --!nonstrict
--- Remotes, `@cfg` and the wire: what a `remote` declaration runs on. The
+-- Remotes and the wire: what a `remote` declaration runs on. The
 -- language owns these names, so no import spec leads here. The main module
 -- requires this file and exports its names.
 
@@ -27,40 +27,6 @@ end
 
 local function replicated_storage()
 	return game:GetService("ReplicatedStorage")
-end
-
--- ---------------------------------------------------------------------------
--- `@cfg`: the conditions a build cannot decide, read when the code runs.
--- ---------------------------------------------------------------------------
-
-local testing = false
-
---- `@cfg(server)` and the rest. Each asks RunService when it runs, so
---- the module loads where `game` does not exist.
-alloy.cfg = {
-	server = function(): boolean
-		return run_service():IsServer()
-	end,
-	client = function(): boolean
-		return run_service():IsClient()
-	end,
-	studio = function(): boolean
-		return run_service():IsStudio()
-	end,
-	edit = function(): boolean
-		return run_service():IsEdit()
-	end,
-	running = function(): boolean
-		return run_service():IsRunning()
-	end,
-	test = function(): boolean
-		return testing
-	end,
-}
-
---- `alloy test` marks the run, so `@cfg(test)` holds in a spec.
-function alloy.set_testing(value: boolean)
-	testing = value
 end
 
 -- The server's instance of a remote: found, or made when it is missing.
@@ -125,15 +91,7 @@ export type Remote = {
 -- pack, a table or an Instance, travels beside the buffer as it is.
 -- ---------------------------------------------------------------------------
 
-local WIRE_SIZE = { u8 = 1, u16 = 2, u32 = 4, i8 = 1, i16 = 2, i32 = 4, f32 = 4, f64 = 8, bool = 1 }
-local WIRE_RANGE = {
-	u8 = { 0, 255 },
-	u16 = { 0, 65535 },
-	u32 = { 0, 4294967295 },
-	i8 = { -128, 127 },
-	i16 = { -32768, 32767 },
-	i32 = { -2147483648, 2147483647 },
-}
+local WIRE_SIZE, WIRE_RANGE = core.__internal.WIRE_SIZE, core.__internal.WIRE_RANGE
 
 -- A kind in a layout is a string, `u8`, `str?`, `any`, `inst:Player`, or a
 -- table: `{ fields = { { name, kind }, ... }, struct = Metatable? }` for a
@@ -869,7 +827,7 @@ function alloy.remote(spec: any): Remote
 
 		-- Outside Roblox a remote has nothing to send on. Each call goes
 		-- on `remote.calls` instead, so a test that fires one still runs.
-		if testing or game == nil then
+		if core.cfg.test() or game == nil then
 			local calls = {}
 			remote.calls = calls
 			local function record(name: string)
@@ -1159,14 +1117,11 @@ function alloy.remote(spec: any): Remote
 	-- loads. A client then finds every remote the server declares, also
 	-- one the server only fires. In edit mode nothing is made, so a
 	-- plugin or a story that loads the module does not change the place.
-	if not testing and game ~= nil and run_service():IsServer() and run_service():IsRunning() then
+	if not core.cfg.test() and game ~= nil and run_service():IsServer() and run_service():IsRunning() then
 		bind()
 	end
 
 	return (remote :: any) :: Remote
 end
-
--- What `width.luau` reads. The main module leaves it out.
-alloy.__internal = table.freeze({ WIRE_RANGE = WIRE_RANGE, WIRE_SIZE = WIRE_SIZE })
 
 return table.freeze(alloy)

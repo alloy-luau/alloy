@@ -20,6 +20,7 @@ pub mod flux;
 pub mod fmt;
 pub mod game_import;
 pub mod impl_blocks;
+pub mod import_types;
 pub mod ingot;
 pub mod jsonc;
 pub mod lint;
@@ -27,6 +28,7 @@ pub mod luau_config;
 pub mod modules;
 pub mod naming;
 pub mod net;
+pub mod platform;
 pub mod project;
 pub mod render;
 pub mod roblox_classes;
@@ -97,6 +99,10 @@ pub struct Output {
     /// under the attribute does not carry. The language server writes
     /// them in and completes their names.
     pub contract_gaps: Vec<desugar::ContractGap>,
+    /// The clauses that hold at each use of an attribute whose contract
+    /// carries a condition. The language server lists them in the hover
+    /// of that use.
+    pub contract_uses: Vec<desugar::ContractUse>,
     /// Each `|>` of a pipe, by the byte it starts at, with the name of
     /// the local that holds the value it passes on. The language server
     /// hovers the operator as that local.
@@ -119,6 +125,9 @@ pub struct ImportRef {
     /// Whether the ship artifact keeps the require. A type-only import
     /// and an import in a test require nothing there.
     pub runs: bool,
+    /// The import type a `with` clause names. The build writes the
+    /// module of the file as that type reads it.
+    pub with: Option<String>,
 }
 
 /// A source that could not be lexed or parsed even leniently.
@@ -165,12 +174,37 @@ pub const SHIM: &str = include_str!("../std/shim.luau");
 pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileError> {
     let parse_options = alloy_syntax::parser::ParseOptions {
         definitions: options.definitions,
+        static_members: options.fflags.on(&fflags::STATIC_MEMBERS_SYNTAX),
         ..alloy_syntax::parser::ParseOptions::for_path(std::path::Path::new(&options.file_name))
     };
-    let parsed = alloy_syntax::parse_lenient(src, parse_options).map_err(|e| CompileError {
-        offset: e.offset,
-        message: e.message,
-    })?;
+    let parse = |text: &str| {
+        alloy_syntax::parse_lenient(text, parse_options).map_err(|e| CompileError {
+            offset: e.offset,
+            message: e.message,
+        })
+    };
+    let mut parsed = parse(src)?;
+    let platform = options.target.platform;
+
+    // A `@cfg` that names a platform is decided here. The compile reads
+    // the source without the code of other platforms, so neither
+    // artifact holds it and no check runs on it. Each byte keeps its
+    // place. A file with a parse error compiles as written, so the
+    // error is the one report.
+    let for_platform = match parsed.diagnostics.is_empty() {
+        true => platform::for_platform(src, &parsed.lexed.toks, &parsed.chunk.block, platform),
+
+        false => None,
+    };
+    let src = match &for_platform {
+        Some(text) => {
+            parsed = parse(text)?;
+
+            text.as_str()
+        }
+
+        None => src,
+    };
 
     // The ship artifact reaches the runtime by the instance path a
     // mount gives it; the check artifact keeps the file path. Only the
@@ -258,6 +292,15 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         }
     }
 
+    if options.fflags.on(&fflags::STATIC_MEMBERS_SYNTAX) {
+        namespace_consts.extend(lint::static_consts(
+            src,
+            &parsed.lexed.toks,
+            &parsed.chunk.block,
+            &options.foreign_static_consts,
+        ));
+    }
+
     let macro_writes = desugar::macro_writes(src, &options.macros);
 
     for (start, end, message) in lint::const_reassignments(
@@ -308,9 +351,19 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
         });
     }
 
+    diagnostics.extend(platform::problems(
+        src,
+        &parsed.lexed.toks,
+        &parsed.chunk.block,
+        &options.file_name,
+        platform,
+    ));
+
     // `.actor.` on a module or an `init` script names an Actor the
-    // build cannot write.
-    if let Some(message) = directives::actor_name_problem(&options.file_name) {
+    // build cannot write. Off Roblox the name is a `TargetError` above.
+    if platform.is_roblox()
+        && let Some(message) = directives::actor_name_problem(&options.file_name)
+    {
         diagnostics.push(Diagnostic {
             start: 0,
             end: 0,
@@ -447,10 +500,33 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
 
         _ => None,
     });
+    // An import with a `with` clause requires the module the build
+    // writes for its file, so it is a data path and no module import.
+    let typed: Vec<ImportRef> = match options.fflags.on(&fflags::IMPORT_ATTRIBUTES_SYNTAX) {
+        true => alloy_syntax::scan::typed_imports(src),
+
+        false => Vec::new(),
+    }
+    .into_iter()
+    .filter(|t| !t.inline)
+    .filter_map(|t| {
+        let ty = t.ty?;
+
+        import_types::own_module(&options.file_imports, &t.spec, &ty).then_some(ImportRef {
+            start: t.start as u32,
+            end: t.end as u32,
+            path: t.spec,
+            runs: true,
+            with: Some(ty),
+        })
+    })
+    .collect();
+    let is_typed = |start: u32| typed.iter().any(|t| t.start == start);
     let imports = desugar::imports_in(&parsed.chunk.block)
         .into_iter()
         // An `import inline` requires no module.
         .filter(|i| i.inline.is_none())
+        .filter(|i| !is_typed(parsed.lexed.toks[i.path.start as usize].start))
         .map(|i| {
             let at = parsed.lexed.toks[i.span.start as usize].start;
             let dropped = rendered
@@ -479,24 +555,37 @@ pub fn compile_with(src: &str, options: &EmitOptions) -> Result<Output, CompileE
                 end: t.end,
                 path,
                 runs,
+                with: None,
             })
         })
         .collect();
+    let mut data_refs = data::module_references(src);
+    data_refs.retain(|r| !is_typed(r.start));
+    data_refs.extend(typed);
+
+    let mut ship = String::from_utf8(ship).expect("blanking keeps UTF-8");
+
+    // `[target] luau` names a release that does not parse `const`. The
+    // check artifact keeps the word, so the analyzer still holds it.
+    if !options.target.keeps_const() && ship.contains("const") {
+        ship = platform::const_as_local(&ship);
+    }
 
     Ok(Output {
         check,
-        ship: String::from_utf8(ship).expect("blanking keeps UTF-8"),
+        ship,
         map: rendered.map,
         diagnostics,
         lints,
         uses_std: rendered.uses_std,
         imports,
-        data_refs: data::module_references(src),
+        data_refs,
         tests: rendered.tests,
         expected_hits,
         lowered: None,
         parsed_clean,
         contract_gaps: rendered.contract_gaps,
+        contract_uses: rendered.contract_uses,
         pipe_ops: rendered.pipe_ops,
         emit_layout: rendered.emit_layout,
     })

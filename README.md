@@ -20,8 +20,8 @@ Every Luau file is already an Alloy file. Alloy adds structs, enums,
 traits, pattern matching, safe access, async, typed remotes, and a
 strict checker. Each construct compiles to fixed Luau on the same line,
 so a stack trace, a breakpoint, and an analyzer diagnostic all point at
-the line you wrote. One binary builds, checks, lints, formats, and
-documents. One language server shows Alloy to the editor.
+the line you wrote. One binary builds, checks, lints, formats,
+documents, and serves the editor.
 
 ```luau
 struct Player
@@ -47,19 +47,38 @@ local hp = workspace->Arena->Boss?.Humanoid?.Health ?? 0
 ## Install
 
 ```sh
-cargo install alloy-luau alloy-luau-lsp
-alloy init          # alloy.toml, .luaurc, .config.luau
+cargo install alloy-luau
+alloy init          # asks the type of the project, then writes it
 alloy build -W      # compile src into build, again on every change
 ```
+
+A tool manager installs the release binary and needs no Rust toolchain.
+Each one writes the version into the project:
+
+```sh
+rokit add alloy-luau/alloy    # Rokit, into rokit.toml
+embr tool add alloy           # Ember, into ember.toml; then `embr install`
+```
+
+Alloy does not install or update itself. Cargo or the tool manager does
+that. Version 0.2 and older had `alloy self install`, which put `alloy`
+and `alloy-lsp` in `~/.alloy/bin`. Delete those two files when you move
+to a tool manager, or the old `alloy` can stay first on PATH.
+
+`alloy init` makes one of four types of project: a `game`, a Studio
+`plugin`, a `package`, or a `portable` project. A portable project runs
+on Lune, Lute, or plain Luau. Each question has a flag, so a script runs
+it with no prompt: `alloy init --type package --name acme/gears`.
+`alloy init --help` lists the types and the flags.
 
 A project may write its configuration in Alloy instead of TOML: a
 `.config.aly` that exports the same tables, and runs its code on load.
 `alloy doc config` shows the three forms.
 
-The [releases](https://github.com/alloy-luau/alloy/releases) carry a zip
-per platform with both binaries. The
-[VS Code extension](https://github.com/alloy-luau/extensions) starts
-`alloy-lsp` from PATH.
+The [releases](https://github.com/alloy-luau/alloy/releases) carry one
+zip per platform, with the binary at its root. The
+[editor extensions](https://github.com/alloy-luau/extensions) start the
+language server with `alloy lsp`, from the `alloy` on PATH.
 
 ## Learn
 
@@ -83,8 +102,7 @@ terminal, and every diagnostic names its section: `alloy doc 4.2`.
 | Path           | Package          | What it is                          |
 |----------------|------------------|-------------------------------------|
 | `alloy-syntax` | `alloy-syntax`   | Lexer, parser, lossless printer     |
-| `alloy`        | `alloy-luau`     | Compiler library and `alloy` CLI    |
-| `alloy-lsp`    | `alloy-luau-lsp` | Language server, a proxy over luau-lsp |
+| `alloy`        | `alloy-luau`     | Compiler library, `alloy` CLI, and the language server |
 | `luaux`        | `alloy-luaux`    | Markup lowering for `.alx` files    |
 | `std`          |                  | The runtime module and its specs    |
 
@@ -99,7 +117,8 @@ the tests expect that layout.
 ```sh
 git clone https://github.com/alloy-luau/examples ../examples
 cargo test --workspace
-scripts/build.sh --release --install     # alloy and alloy-lsp into ~/.alloy/bin
+scripts/build.sh --release               # the binary, and the VS Code extension
+cargo install --path crates/alloy        # this checkout onto PATH
 scripts/check-build.sh --strict          # the output through luau-compile and luau-lsp
 ```
 

@@ -205,8 +205,9 @@ impl<'s> Scan<'s> {
             // No expression holds a `local` or a `const`, so each one
             // opens a declaration wherever it stands. The binding of a
             // condition is a declaration too, but not a statement: see
-            // `cond_binding`.
-            || matches!(self.t(i), "local" | "const")
+            // `cond_binding`. `static const MAX` in a struct body is a
+            // member of the type and binds no name.
+            || (matches!(self.t(i), "local" | "const") && self.prev(i) != "static")
             // `run(function() a.x = 2 end)`: the body opens on the line
             // of the header.
             || (self.prev(i) == ")" && self.closes_params(i - 1))

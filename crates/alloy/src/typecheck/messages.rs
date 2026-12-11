@@ -2036,6 +2036,12 @@ fn impl_methods(source: &str, owner: &str) -> Vec<(String, bool)> {
 
         let private = body.starts_with("private ");
         let head = body.strip_prefix("private ").unwrap_or(body);
+        // `private async static function f`: the words of a static stand
+        // in front of `function`.
+        let head = head
+            .strip_prefix("async static ")
+            .or_else(|| head.strip_prefix("static "))
+            .unwrap_or(head);
 
         if let Some(rest) = head.strip_prefix("function ") {
             let name: String = rest

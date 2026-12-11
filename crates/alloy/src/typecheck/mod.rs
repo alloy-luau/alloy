@@ -51,6 +51,10 @@ pub struct CheckSource {
     /// Zero-based lines an `--@alloy-expect-error` covers that the
     /// compiler or a lint reported on.
     pub expected_hits: Vec<usize>,
+    /// The module of each data file the source imports, by its path
+    /// under `out`, with the byte where the import names the file. A
+    /// report of the checker on such a module lands on the import.
+    pub typed_modules: Vec<(PathBuf, u32)>,
 }
 
 /// One report of the checker, on a source.
@@ -190,6 +194,16 @@ fn analyzer_trouble(status: &std::process::ExitStatus, stderr: &str) -> Option<S
 }
 
 const TYPES_URL: &str = "https://luau-lsp.pages.dev/type-definitions";
+
+/// Whether a definitions file is the Roblox globals, by the name
+/// `roblox_definitions` gives it. The editor passes the file to the
+/// server, and a project with `[flux] roblox_types = false` leaves it
+/// out.
+pub fn is_roblox_definitions(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("globalTypes.") && n.ends_with(".d.luau"))
+}
 
 /// The Roblox globals: the luau-lsp extension's copy, the Alloy
 /// extension's copy, or one downloaded into `~/.alloy/types`. `None`
@@ -547,6 +561,12 @@ pub fn analyze(
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     crate::runtime::write(&out).map_err(|e| e.to_string())?;
 
+    // The host modules carry the types of `Fs` and its neighbours, so a
+    // project on Lune or Lute needs no definitions file for them.
+    for (path, text) in crate::runtime::host_files(&out, config.target.platform) {
+        std::fs::write(path, text).map_err(|e| e.to_string())?;
+    }
+
     let mut sources: Vec<PathBuf> = Vec::new();
     let mut definitions: Vec<PathBuf> = Vec::new();
 
@@ -647,12 +667,21 @@ pub fn analyze(
             continue;
         }
 
+        let target = out.join(rel).with_extension("luau");
+
+        // An import that reads the file by a `with` clause, or under a
+        // `declare module`, already put the module of its type here.
+        if placed
+            .iter()
+            .any(|(rel, _)| normalize(&mirror.join(rel)) == target)
+        {
+            continue;
+        }
+
         if let Some(format) = crate::data::Format::of_path(&path)
             && let Ok(text) = std::fs::read_to_string(&path)
             && let Ok(luau) = crate::data::convert(&text, format)
         {
-            let target = out.join(rel).with_extension("luau");
-
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
@@ -941,6 +970,30 @@ pub fn analyze(
             crate::build::output_for(&f.rel).map(|o| crate::project::placed_output(&o))
                 == Some(rel_out.to_path_buf())
         }) else {
+            // A document that does not fit the type its declaration
+            // gives: the report sits in the module of the file, and it
+            // goes on each import that reads the file.
+            if kind == "TypeError" {
+                for f in files {
+                    for (_, at) in f.typed_modules.iter().filter(|(m, _)| m == rel_out) {
+                        let (line, col) = crate::directives::line_col(&f.source, *at as usize);
+                        let spec: String = f.source[*at as usize..]
+                            .chars()
+                            .skip(1)
+                            .take_while(|c| !matches!(c, '"' | '\''))
+                            .collect();
+                        analysis.diagnostics.push(TypeDiag {
+                            rel: f.rel.clone(),
+                            line,
+                            col,
+                            kind: kind.to_string(),
+                            message: format!("{spec} does not fit its declared type: {message}"),
+                        });
+                        last = Some(analysis.diagnostics.len() - 1);
+                    }
+                }
+            }
+
             continue;
         };
 
@@ -1829,6 +1882,7 @@ mod tests {
             error_lines: Vec::new(),
             parsed_clean: true,
             expected_hits: Vec::new(),
+            typed_modules: Vec::new(),
         };
         assert_eq!(
             map_position(&f, 1, 19, true, "TypeError", "Expected"),

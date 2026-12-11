@@ -66,12 +66,54 @@ pub const STRING_METHODS: Flag = Flag {
     doc: "More methods on a string: `s:trim()`, `s:trim_start()`, `s:trim_end()`, `s:starts_with(prefix)`, `s:ends_with(suffix)`, `s:contains(part)`, `s:pad_start(width, fill)`, and `s:pad_end(width, fill)`. A method the value has under the same name comes first.",
 };
 
+pub const TABLE_SHUFFLE: Flag = Flag {
+    name: "AlloyExperimentalTableShuffle",
+    doc: "`table.shuffle(t)` puts the items of an array in a random order, in place. `table.shuffle(t, seed)` gives the same order for the same seed, on every platform. A local named `table` keeps its own `shuffle`.",
+};
+
+pub const CONDITIONAL_CONTRACTS_SYNTAX: Flag = Flag {
+    name: "AlloyExperimentalConditionalContractsSyntax",
+    doc: "A condition on a clause of an attribute contract. `requires private field test: number where dbgVal` asks for the member only at a use that turns `dbgVal` on. The condition reads the parameters of the attribute and literals. It is a boolean parameter, or a comparison of a parameter with a literal. `#list` is the count of a list parameter, and `not`, `and`, `or`, and parentheses join conditions. The compiler folds it from the arguments of each use, and no code runs. The RFC is `attributes-conditional-contracts` in alloy-luau/rfcs.",
+};
+
+pub const CONDITIONAL_CONTRACTS_ANALYSIS: Flag = Flag {
+    name: "AlloyExperimentalConditionalContractsAnalysis",
+    doc: "What the editor says about a contract condition. The hover of an attribute at a use lists the clauses that hold for the arguments of that use. With this flag off, the hover lists each clause with its `where`. It reads `AlloyExperimentalConditionalContractsSyntax`, and does nothing without it.",
+};
+
+pub const STATIC_MEMBERS_SYNTAX: Flag = Flag {
+    name: "AlloyExperimentalStaticMembersSyntax",
+    doc: "Members of a type, marked `static`. A struct body takes `static made: number = 0` and `static const MAX = 1000`, read as `Wallet.made` and `Wallet.MAX`. An `impl` takes `static function`, called as `Wallet.create()`. A function in an `impl` with no `self` and no `static` is an error, and `alloy flux --fix` writes the word. `function new` needs no word. The RFC is `syntax-static-members` in alloy-luau/rfcs.",
+};
+
+pub const STATIC_MEMBERS_ANALYSIS: Flag = Flag {
+    name: "AlloyExperimentalStaticMembersAnalysis",
+    doc: "The types of a `static` field and what the editor says about a static. The checker reads the declared type of the field and reports a value that does not fit it. The editor keeps the statics of a type apart from the members of a value in a completion list, and a hover shows the word. With this flag off, a `static` field reads as `any`. It reads `AlloyExperimentalStaticMembersSyntax`, and does nothing without it.",
+};
+
+pub const IMPORT_ATTRIBUTES_SYNTAX: Flag = Flag {
+    name: "AlloyExperimentalImportAttributesSyntax",
+    doc: "An import names how to read its file: `import notes from \"./notes.md\" with { type = \"text\" }`. The built-in types are `text`, `bytes`, `json`, and `toml`. `import()` and `import inline` take the clause too, and a `declare module` in a `.d.aly` adds a type that a decoder module reads. An import of a file that is no module reports, and names the type to write.",
+};
+
+pub const IMPORT_ATTRIBUTES_ANALYSIS: Flag = Flag {
+    name: "AlloyExperimentalImportAttributesAnalysis",
+    doc: "The types of an import with a `with` clause: `string` for `text`, `buffer` for `bytes`, the return type of `load` for a declared type, and the type a `declare module` body gives a `json` or `toml` file. The editor completes, hovers, and jumps on the clause. With this flag off, such an import reads as `any`. It does nothing without `AlloyExperimentalImportAttributesSyntax`.",
+};
+
 /// Every flag this version of the compiler reads.
 pub const FLAGS: &[&Flag] = &[
     &NATIVE_IF_LOCAL,
     &NATIVE_EXPORT,
     &TABLE_STD_INHERITANCE,
     &STRING_METHODS,
+    &TABLE_SHUFFLE,
+    &CONDITIONAL_CONTRACTS_SYNTAX,
+    &CONDITIONAL_CONTRACTS_ANALYSIS,
+    &STATIC_MEMBERS_SYNTAX,
+    &STATIC_MEMBERS_ANALYSIS,
+    &IMPORT_ATTRIBUTES_SYNTAX,
+    &IMPORT_ATTRIBUTES_ANALYSIS,
 ];
 
 /// The value of one flag. An Alloy flag is `true` or `false`; a Luau

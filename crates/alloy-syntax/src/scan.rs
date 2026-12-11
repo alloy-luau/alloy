@@ -287,6 +287,9 @@ pub struct ImportStatement {
     pub text: String,
     /// The path between the quotes.
     pub spec: String,
+    /// Whether `with {` follows the path on its line: the import names
+    /// how to read a file, and the path names no module.
+    pub typed: bool,
 }
 
 /*
@@ -350,6 +353,112 @@ pub fn import_statements(src: &str) -> Vec<ImportStatement> {
             line,
             text: String::from_utf8_lossy(&bytes).into_owned(),
             spec: src[inner_start as usize..inner_end as usize].to_string(),
+            typed: clause_follows(src, toks, path),
+        });
+    }
+
+    out
+}
+
+/// Whether `with {` follows the path string at `path`, on its line.
+fn clause_follows(src: &str, toks: &[Tok], path: usize) -> bool {
+    let text = |j: usize| toks.get(j).map_or("", |t| t.text(src));
+
+    text(path + 1) == "with"
+        && text(path + 2) == "{"
+        && !src[toks[path].end as usize..toks[path + 1].start as usize].contains('\n')
+}
+
+/// One import that names how to read its file: `import x from "./f"
+/// with { type = "text" }`, or `import("./f", { with = { type = "text"
+/// } })`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedImport {
+    /// The byte where the `import` keyword starts.
+    pub head: usize,
+    /// The byte range of the path string, with its quotes.
+    pub start: usize,
+    pub end: usize,
+    /// The path between the quotes.
+    pub spec: String,
+    /// The type the clause names. `None` for a clause of any other
+    /// shape than `{ type = "<name>" }`.
+    pub ty: Option<String>,
+    /// The byte range of the type string, with its quotes.
+    pub ty_span: Option<(usize, usize)>,
+    /// `import inline`: the value goes in place of a `require`.
+    pub inline: bool,
+}
+
+/// Every import of a source that carries a `with` clause, in order.
+pub fn typed_imports(src: &str) -> Vec<TypedImport> {
+    // The clause needs both words, so most sources stop here.
+    if !src.contains("with") || !src.contains("import") {
+        return Vec::new();
+    }
+
+    let (src, lexed) = lex_prefix(src);
+    let toks = &lexed.toks;
+    let text = |j: usize| toks.get(j).map_or("", |t| t.text(src));
+    let string = |j: usize| match toks.get(j).map(|t| t.kind) {
+        Some(TokKind::Str {
+            inner_start,
+            inner_end,
+        }) => Some(&src[inner_start as usize..inner_end as usize]),
+
+        _ => None,
+    };
+    // The type of the table that opens at `open`.
+    let ty = |open: usize| {
+        let closes = text(open + 4) == "}" || (text(open + 4) == "," && text(open + 5) == "}");
+
+        (text(open + 1) == "type" && text(open + 2) == "=" && closes)
+            .then(|| string(open + 3))
+            .flatten()
+            .map(str::to_string)
+    };
+    let mut out = Vec::new();
+
+    for (i, tok) in toks.iter().enumerate() {
+        let member = i > 0 && matches!(toks[i - 1].kind, TokKind::Dot | TokKind::Colon);
+
+        if tok.kind != TokKind::Ident || member || text(i) != "import" {
+            continue;
+        }
+
+        // `import("./f", { with = { ... } })`.
+        let call = text(i + 1) == "("
+            && text(i + 3) == ","
+            && text(i + 4) == "{"
+            && text(i + 5) == "with"
+            && text(i + 6) == "="
+            && text(i + 7) == "{";
+        let inline = text(i + 1) == "inline" && !matches!(text(i + 2), "from" | ",");
+        let (path, table) = match call {
+            true => (i + 2, i + 7),
+
+            false => match path_after(src, toks, "import", i + 1 + inline as usize) {
+                Some(path) if clause_follows(src, toks, path) => (path, path + 2),
+
+                _ => continue,
+            },
+        };
+        let Some(spec) = string(path) else {
+            continue;
+        };
+
+        let ty = ty(table);
+
+        out.push(TypedImport {
+            head: tok.start as usize,
+            start: toks[path].start as usize,
+            end: toks[path].end as usize,
+            spec: spec.to_string(),
+            ty_span: ty
+                .is_some()
+                .then(|| (toks[table + 3].start as usize, toks[table + 3].end as usize)),
+            ty,
+            inline,
         });
     }
 
@@ -376,11 +485,17 @@ fn lex_prefix(src: &str) -> (&str, Lexed) {
 /// The index of the path string of the statement whose keyword is at
 /// `i`, or `None` when the tokens there make no import or re-export.
 fn statement_path(src: &str, toks: &[Tok], i: usize) -> Option<usize> {
+    path_after(src, toks, toks.get(i)?.text(src), i + 1)
+}
+
+/// `statement_path` from the token after the keyword, so a caller can
+/// step over the `inline` of `import inline`.
+fn path_after(src: &str, toks: &[Tok], keyword: &str, j: usize) -> Option<usize> {
     let text = |j: usize| toks.get(j).map_or("", |t| t.text(src));
     let name = |j: usize| toks.get(j).is_some_and(|t| t.kind == TokKind::Ident);
-    let mut j = i + 1;
+    let mut j = j;
 
-    match (text(i), text(j)) {
+    match (keyword, text(j)) {
         ("export", "type") | ("import", "type") if text(j + 1) == "{" => {
             j = past_list(src, toks, j + 1)?;
         }
@@ -503,6 +618,31 @@ mod tests {
         let specs: Vec<String> = import_statements(src).into_iter().map(|s| s.spec).collect();
 
         assert_eq!(specs, ["./a"]);
+    }
+
+    /// The statement, the call, and `import inline` each carry the
+    /// clause. A `with` on the next line belongs to no import.
+    #[test]
+    fn typed_imports_read_the_clause_of_each_form() {
+        let src = "import a from \"./a.md\" with { type = \"text\" }\nimport inline { b } from './b.txt' with { type = \"json\" }\nlocal c = import(\"./c.bin\", { with = { type = \"bytes\" } })\nimport d from \"./d.md\" with { kind = 1 }\nimport e from \"./e\"\nwith { type = \"text\" }\n";
+        let found: Vec<(String, Option<String>, bool)> = typed_imports(src)
+            .into_iter()
+            .map(|t| (t.spec, t.ty, t.inline))
+            .collect();
+        let some = |s: &str| Some(s.to_string());
+
+        assert_eq!(
+            found,
+            [
+                ("./a.md".to_string(), some("text"), false),
+                ("./b.txt".to_string(), some("json"), true),
+                ("./c.bin".to_string(), some("bytes"), false),
+                ("./d.md".to_string(), None, false),
+            ]
+        );
+
+        let statements = import_statements(src);
+        assert!(statements[0].typed && !statements.last().unwrap().typed);
     }
 
     #[test]

@@ -38,7 +38,7 @@ use strings::{
 };
 
 // The diagnostics rewrite calls these, in `crate::typecheck` and in
-// `alloy-lsp`.
+// the language server.
 pub use messages::{
     duplicate_only_in_the_emit, friendly_text, names_only_the_emit, names_the_emit_key,
     plain_table_hint, table_beside_array,

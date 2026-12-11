@@ -7,11 +7,12 @@ use super::super::*;
 
 impl<'a> Parser<'a> {
     /*
-    One `declare` statement, in its three forms:
+    One `declare` statement, in its four forms:
 
     `declare function name<T>(a: T, ...: any): R`
     `declare name: T`
     `declare class Name extends Base ... end`
+    `declare module "*.csv" with { type = "csv" } from "@shared/csv"`
 
     A class body holds properties (`name: T`, `["a b"]: T`), methods
     (`function name(self): R`), and indexers (`[T]: U`), each with an
@@ -24,6 +25,16 @@ impl<'a> Parser<'a> {
         let mut patterns = Vec::new();
 
         match self.text() {
+            "module" if self.declare_module_follows_at(0) => {
+                let module = self.declare_module()?;
+
+                return Ok(Stmt::Declare(Declare {
+                    patterns,
+                    module: Some(Box::new(module)),
+                    span: TokSpan::new(start, self.pos),
+                }));
+            }
+
             "function" => {
                 self.bump();
                 self.expect_name()?;
@@ -51,6 +62,7 @@ impl<'a> Parser<'a> {
 
                 return Ok(Stmt::Declare(Declare {
                     patterns,
+                    module: None,
                     span: TokSpan::new(start, self.pos),
                 }));
             }
@@ -69,6 +81,7 @@ impl<'a> Parser<'a> {
 
                 return Ok(Stmt::Declare(Declare {
                     patterns,
+                    module: None,
                     span: TokSpan::new(start, self.pos),
                 }));
             }
@@ -82,8 +95,62 @@ impl<'a> Parser<'a> {
 
         Ok(Stmt::Declare(Declare {
             patterns,
+            module: None,
             span: TokSpan::new(start, self.pos),
         }))
+    }
+
+    /// Whether `module` and a pattern string follow the `declare` at
+    /// the cursor. `declare module: T` declares a value by that name.
+    pub(super) fn declare_module_follows(&self) -> bool {
+        self.text_at(1) == "module" && self.declare_module_follows_at(1)
+    }
+
+    fn declare_module_follows_at(&self, n: usize) -> bool {
+        matches!(self.kind_at(n + 1), Some(TokKind::Str { .. }))
+    }
+
+    /// `module "<pattern>" with { type = "<name>" }`, then a decoder,
+    /// `from "<module>"`, or a body of members that ends in `end`.
+    fn declare_module(&mut self) -> Result<DeclareModule, ParseError> {
+        self.bump(); // module
+        let pattern = TokSpan::new(self.pos, self.pos + 1);
+        self.bump();
+        self.expect("with")?;
+        let with = self.table_expr()?;
+        let mut from = None;
+        let mut members = Vec::new();
+
+        if self.at("from") && matches!(self.kind_at(1), Some(TokKind::Str { .. })) {
+            self.bump();
+            from = Some(TokSpan::new(self.pos, self.pos + 1));
+            self.bump();
+        } else if self.name_at(0) && self.text_at(1) == ":" {
+            while !self.at("end") {
+                if self.at_end() {
+                    return Err(self.err("this declaration never ends"));
+                }
+
+                let name = self.expect_name()?;
+                self.expect(":")?;
+                let ty = self.pos;
+                self.type_()?;
+                members.push((name, TokSpan::new(ty, self.pos)));
+            }
+
+            self.bump();
+        } else {
+            return Err(self.err(
+                "`declare module` takes a decoder, `from \"<module>\"`, or a body of members that ends in `end`",
+            ));
+        }
+
+        Ok(DeclareModule {
+            pattern,
+            with,
+            from,
+            members,
+        })
     }
 
     /// The members of a class or extern type declaration, up to its `end`
@@ -350,6 +417,7 @@ impl<'a> Parser<'a> {
             attrs: Vec::new(),
             exported: false,
             visibility: None,
+            is_static: None,
             path,
             is_method,
             body,
@@ -499,7 +567,7 @@ impl<'a> Parser<'a> {
                     unreachable!("function_stmt parses a function");
                 };
 
-                members.push(ClassMember::Method(f));
+                members.push(ClassMember::Method(Box::new(f)));
 
                 continue;
             }

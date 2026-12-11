@@ -9,7 +9,7 @@ use alloy_syntax::ast::{
 
 use crate::roblox_classes::{DATATYPES, INSTANCE_CLASSES};
 
-use super::contracts::{Member, Owner, is_list_type, through_aliases};
+use super::contracts::{Member, Owner, is_list_type, kind_of_type, literal_value, through_aliases};
 use super::types::{literal_kind, literal_type, strip_bounds};
 use super::*;
 
@@ -30,7 +30,7 @@ pub(crate) const BUILTIN_BOUNDS: &[&str] = &[
 ];
 
 /// The targets a built-in attribute takes, or `None` when the name is
-/// not one. The list mirrors `builtin_attribute_targets` in alloy-lsp.
+/// not one. The list mirrors `builtin_attribute_targets` in `lsp/names.rs`.
 pub(crate) fn builtin_attr_targets(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "derive" | "sealed" => &["struct", "enum"],
@@ -1060,6 +1060,38 @@ impl<'s> Desugar<'s> {
 
         let params: Vec<(String, Option<String>)> = params.to_vec();
 
+        // A contract condition folds from the literal the use writes. An
+        // argument that is no literal gives the fold no value, and the
+        // clause would drop out with no report. The declaration reports
+        // a parameter of a type the fold cannot read.
+        if self.conditions_on() {
+            let mut reads = Vec::new();
+
+            for (_, condition) in decl.requires.iter().filter_map(|c| c.condition.as_ref()) {
+                condition.reads(&mut reads);
+            }
+
+            for (arg, (pname, ty)) in slots.iter().zip(&params) {
+                let unread = ty.as_deref().is_some_and(|t| {
+                    let t = through_aliases(t, |n| self.alias_values.get(n).map(String::as_str));
+
+                    kind_of_type(&t).is_empty()
+                });
+
+                if let Some(arg) = arg
+                    && !unread
+                    && reads.iter().any(|(p, _)| p == pname)
+                    && literal_value(arg, &|s| self.text_of(s)).is_none()
+                {
+                    let message = format!(
+                        "a contract condition of `@{name}` reads `{pname}` as a literal; `{}` is not one",
+                        self.text_of(arg.span()).trim()
+                    );
+                    self.diagnose(arg.span(), &message);
+                }
+            }
+        }
+
         for (arg, (pname, ty)) in slots.iter().zip(&params) {
             let (Some(arg), Some(want)) = (arg, ty.as_deref()) else {
                 continue;
@@ -1675,8 +1707,11 @@ impl<'s> Desugar<'s> {
                                 .map(|d| self.text_of(d.span()).to_string())
                         })
                         .collect();
-                    let requires: Vec<Require> =
-                        a.requires.iter().map(|c| self.require_of(c)).collect();
+                    let requires: Vec<Require> = a
+                        .requires
+                        .iter()
+                        .filter_map(|c| require_of(a, c, &|s| self.text_of(s)))
+                        .collect();
                     let decl = AttrDecl {
                         targets,
                         params,
@@ -2243,6 +2278,24 @@ impl<'s> Desugar<'s> {
         } else {
             None
         }
+    }
+
+    /// Whether the name at `span` is the `table` of `table.shuffle`,
+    /// which Luau's `table` does not have. The std gives it under
+    /// `AlloyExperimentalTableShuffle`. A local named `table` is the
+    /// file's own.
+    pub(crate) fn is_shuffle_table(&self, span: TokSpan) -> bool {
+        let next = |i: usize| {
+            self.toks
+                .get(span.end as usize + i)
+                .map(|t| t.text(self.src))
+        };
+
+        self.table_shuffle
+            && self.text_of(span) == "table"
+            && next(0) == Some(".")
+            && next(1) == Some("shuffle")
+            && !self.is_local("table")
     }
 
     pub(crate) fn chain_has_ext(&self, e: &Expr) -> bool {
@@ -2816,11 +2869,16 @@ impl<'s> Desugar<'s> {
             Expr::Name(t) => {
                 let name = self.text_of(*t);
 
-                if FLAGS.contains(&name) {
+                // A platform is known at build time. The name stands
+                // here only beside a side, which the runtime reads:
+                // `@cfg(roblox and server)`.
+                if let Some(platform) = crate::config::Platform::from_name(name) {
+                    Ok((platform == self.options.target.platform).to_string())
+                } else if FLAGS.contains(&name) {
                     Ok(format!("{std}.cfg.{name}()"))
                 } else {
                     Err(format!(
-                        "`@cfg({name})`: the conditions are {}",
+                        "`@cfg({name})`: the conditions are {}, and the platforms roblox, lute, lune, luau",
                         FLAGS.join(", ")
                     ))
                 }

@@ -121,16 +121,21 @@ fn flags_of(command: &str) -> Option<Vec<&'static str>> {
         "test" => [BUILD, &["--run", "--coverage", "--filter", "--watch"]].concat(),
         "fmt" => vec!["--check", "--config"],
         "doc" => vec!["--json"],
-        "init" => vec!["--interactive", "--yes", "--non-interactive"],
-        "mcp" => vec![],
-        "self" => vec![
-            "--dir",
-            "--version",
-            "--dry-run",
-            "--prerelease",
-            "--beta",
-            "--rc",
+        "init" => vec![
+            "--interactive",
+            "--yes",
+            "--non-interactive",
+            "--type",
+            "--platform",
+            "--name",
+            "--manager",
+            "--runner",
+            "--preset",
+            "--mode",
+            "--guide",
         ],
+        "mcp" => vec![],
+        "self" => vec!["--dir", "--dry-run"],
         "ingot" => vec!["--lint", "--output", "--format", "--hover", "--complete"],
 
         _ => return None,
@@ -380,10 +385,21 @@ fn data_problems(path: &Path, source: &str) -> Vec<alloy::Diagnostic> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
 
+    let typed = alloy_syntax::scan::typed_imports(source);
+
     for r in alloy::data::module_references(source) {
         let Some(format) = alloy::data::Format::of(&r.path) else {
             continue;
         };
+
+        // A clause that names another type reads the file as that
+        // type, and the compile reports what it cannot read.
+        if typed.iter().any(|t| {
+            t.start == r.start as usize
+                && t.ty.as_deref() != Some(alloy::data::Read::Data(format).name())
+        }) {
+            continue;
+        }
 
         if !(r.path.starts_with("./") || r.path.starts_with("../")) {
             continue;
@@ -442,7 +458,9 @@ pub(crate) fn compile_file(
             .and_then(|t| t.parse().ok())
             .or(emit.wait_timeout),
         fflags: config.fflags,
+        dependency: alloy::build::in_package_store(&std::path::absolute(path).unwrap_or_default()),
         naming: config.lint.naming,
+        target: config.target,
         file_name: path.to_string(),
         definitions: path.ends_with(".d.aly"),
         ..alloy::EmitOptions::default().imports_for_file(Path::new(path), &source)

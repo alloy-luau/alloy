@@ -677,6 +677,14 @@ fn an_unfinished_contract_clause_reports_once() {
             "requires function each",
             "expected a name, found end of line",
         ),
+        (
+            "requires function Run(self) where",
+            "expected a condition, found end of line",
+        ),
+        (
+            "requires field state: number where on ==",
+            "expected the rest of the condition, found end of line",
+        ),
     ] {
         let src = format!("attribute provider on impl as\n  {clause}\nend\n");
         let (errors, diagnostics) = lenient(&src);

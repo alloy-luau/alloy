@@ -886,7 +886,7 @@ impl<'s> Desugar<'s> {
         // `declare class` takes the spelling Luau reads today, and a
         // pattern parameter takes a name.
         if is_declare_class(self.src, self.toks, s)
-            || matches!(s, Stmt::Declare(d) if !d.patterns.is_empty())
+            || matches!(s, Stmt::Declare(d) if !d.patterns.is_empty() || d.module.is_some())
         {
             return true;
         }
@@ -937,6 +937,7 @@ impl<'s> Desugar<'s> {
             || self.ext_methods.iter().any(|m| text.contains(m.as_str()))
             || (self.table_std && TABLE_METHODS.iter().any(|m| text.contains(m)))
             || (self.string_std && STRING_METHODS.iter().any(|m| text.contains(m)))
+            || (self.table_shuffle && text.contains("shuffle"))
             || self.messages.keys().any(|m| text.contains(m.as_str()))
             || self
                 .ext_statics
@@ -2293,6 +2294,41 @@ impl<'s> Desugar<'s> {
             // declaration beside it stops reaching the checker.
             Stmt::Declare(d) if is_declare_class(self.src, self.toks, stmt) => {
                 self.declare_class(d);
+            }
+
+            // `declare module`: Luau's definitions have no such
+            // statement. The compiler reads it, and its lines stay
+            // blank in the emit.
+            Stmt::Declare(d) if d.module.is_some() => {
+                let (start, end) = (self.byte_start(d.span), self.byte_end(d.span));
+                let head = TokSpan::new(
+                    d.span.start as usize,
+                    d.module.as_ref().map_or(d.span.end, |m| m.with.span().end) as usize,
+                );
+
+                if !self
+                    .options
+                    .fflags
+                    .on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX)
+                {
+                    self.diagnose(
+                        head,
+                        &format!(
+                            "`declare module` is not final; set `{} = true` under `[fflags]` in alloy.toml to use it",
+                            crate::fflags::IMPORT_ATTRIBUTES_SYNTAX.name
+                        ),
+                    );
+                } else if let Some((_, message)) = self
+                    .options
+                    .declare_problems
+                    .iter()
+                    .find(|(at, _)| *at == start)
+                    .cloned()
+                {
+                    self.diagnose(head, &message);
+                }
+
+                self.blank_lines(start, end);
             }
 
             Stmt::Declare(d) if !d.patterns.is_empty() => {
@@ -4276,7 +4312,15 @@ impl<'s> Desugar<'s> {
             return;
         };
 
-        match self.timed_kind(expr) {
+        // Debris and the `task` global are Roblox's. Off Roblox the
+        // runtime helper waits on the scheduler of the platform.
+        let kind = match self.options.target.platform.is_roblox() {
+            true => self.timed_kind(expr),
+
+            false => Timed::Unknown,
+        };
+
+        match kind {
             // Debris outlives the script that scheduled the removal.
             Timed::Instance => {
                 self.generate(start, "game:GetService(\"Debris\"):AddItem(");
@@ -4308,7 +4352,14 @@ impl<'s> Desugar<'s> {
     /// `after 3 do ... end`, with the `where` condition read when the
     /// timer fires and not when it is set.
     pub(crate) fn after_block(&mut self, a: &After) {
-        self.generate(self.byte_start(a.span), "task.delay(");
+        // `task` is a global on Roblox alone. Off Roblox the runtime
+        // finds the scheduler of the platform.
+        let call = match self.options.target.platform.is_roblox() {
+            true => "task.delay(".to_string(),
+
+            false => format!("{}.after(", self.std()),
+        };
+        self.generate(self.byte_start(a.span), &call);
         self.expr(&a.delay);
         let do_tok = self.find_tok_after(a.delay.span().end, "do");
         let do_end = self.toks[do_tok as usize].end;

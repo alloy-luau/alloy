@@ -171,6 +171,20 @@ describe("destroy after", function()
 	end)
 end)
 
+-- Off Roblox `after n do ... end` lowers to this call, since `task` is
+-- no global there.
+describe("alloy.after", function()
+	it("runs the block on the scheduler the runtime found", function()
+		local ran = false
+		alloy.after(0, function()
+			ran = true
+		end)
+		expect(ran).toBe(false)
+		step()
+		expect(ran).toBe(true)
+	end)
+end)
+
 -- `after n do ... end` and `after n where c do ... end` lower to these
 -- two shapes. The spec runs them, so a change in the emit that breaks
 -- the runtime shows here.

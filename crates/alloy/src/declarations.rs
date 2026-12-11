@@ -599,6 +599,23 @@ fn type_shape_of<'a>(
                         text(f.ty)
                     )
                 })
+                // The statics after the fields, each as its line writes
+                // it: `public static const MAX: number = 1000`.
+                .chain(d.statics.iter().map(|s| {
+                    let visibility = s.visibility.map_or("public", text);
+                    let word = match s.is_const {
+                        Some(_) => "static const",
+
+                        None => "static",
+                    };
+                    let ty = s.ty.map_or(String::new(), |t| format!(": {}", text(t)));
+                    let value = s
+                        .value
+                        .as_ref()
+                        .map_or(String::new(), |v| format!(" = {}", text(v.span())));
+
+                    format!("{visibility} {word} {}{ty}{value}", text(s.name))
+                }))
                 .collect();
 
             Some(TypeShape {
@@ -950,6 +967,14 @@ pub fn method_signature(
         (None, Some(_)) => "function*",
 
         (None, None) => "function",
+    };
+    // The word the source wrote: `async static function`.
+    let word = match (m.is_static, word.strip_prefix("async ")) {
+        (Some(_), Some(rest)) => format!("async static {rest}"),
+
+        (Some(_), None) => format!("static {word}"),
+
+        (None, _) => word.to_string(),
     };
     let generics = m.body.generics.map(text).unwrap_or("");
     let params: Vec<String> = m.body.params.iter().map(|p| param_text(p, &text)).collect();
@@ -1368,7 +1393,7 @@ member, and the shape.
 
 `requires private function each lifecycles(self)` keeps the `each`, and
 the language server expands it against the arguments of a use. The
-declaration knows no arguments.
+declaration knows no arguments, so a `where` stays on the clause too.
 */
 pub fn require_text<'a>(
     c: &alloy_syntax::ast::RequireClause,
@@ -1403,6 +1428,11 @@ pub fn require_text<'a>(
         }
 
         out.push_str(shape);
+    }
+
+    if let Some(condition) = &c.condition {
+        out.push_str(" where ");
+        out.push_str(text(condition.span()).trim());
     }
 
     out
@@ -1873,6 +1903,12 @@ fn declared_name(text: &str) -> Option<&str> {
 
         if matches!(word, "extern" | "type" | "class" | "function") {
             continue;
+        }
+
+        // `declare module "*.csv"` declares an import type, and binds
+        // no name a hover can find.
+        if word == "module" && first.contains("module \"") {
+            return None;
         }
 
         return Some(word);

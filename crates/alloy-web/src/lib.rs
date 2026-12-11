@@ -5,14 +5,16 @@
 //! the source's. One session at a time: `set_source` compiles, and the
 //! other calls read what it compiled.
 
+// Three files of the language server, shared by path. They name each
+// other through `super`, so they compile here and under `crate::lsp`.
 #[allow(dead_code)]
-#[path = "../../alloy-lsp/src/context/mod.rs"]
+#[path = "../../alloy/src/lsp/context/mod.rs"]
 mod context;
 #[allow(dead_code)]
-#[path = "../../alloy-lsp/src/keywords.rs"]
+#[path = "../../alloy/src/lsp/keywords.rs"]
 mod keywords;
 #[allow(dead_code)]
-#[path = "../../alloy-lsp/src/names.rs"]
+#[path = "../../alloy/src/lsp/names.rs"]
 mod names;
 
 use std::cell::RefCell;
@@ -468,6 +470,10 @@ pub fn complete(offset: u32) -> String {
                     ("edit", "RunService:IsEdit()"),
                     ("running", "RunService:IsRunning()"),
                     ("test", "an `alloy test` run"),
+                    ("roblox", "a build for the `roblox` platform"),
+                    ("lute", "a build for the `lute` platform"),
+                    ("lune", "a build for the `lune` platform"),
+                    ("luau", "a build for the `luau` platform"),
                 ] {
                     items.push(word(name, "constant", Some(format!("`@cfg({name})` holds under {what}.")), from));
                 }

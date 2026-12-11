@@ -360,11 +360,40 @@ impl<'a> Parser<'a> {
             None
         };
 
+        /*
+        `where` sits last on the clause, on its line. The parser reads
+        any expression there. The compiler names the forms a condition
+        takes, so its report can say what the wrong one is.
+        */
+        let condition = match self.at("where") && !self.clause_ends() {
+            true => {
+                self.bump();
+
+                if self.clause_ends() {
+                    return Err(self.clause_err("expected a condition"));
+                }
+
+                match self.expr() {
+                    // A condition that stops at the end of its line
+                    // fails on the line below. The clause is the
+                    // mistake, so the report stays on it.
+                    Err(_) if self.clause_ends() => {
+                        return Err(self.clause_err("expected the rest of the condition"));
+                    }
+
+                    condition => Some(condition?),
+                }
+            }
+
+            false => None,
+        };
+
         Ok(RequireClause {
             visibility,
             kind,
             member,
             shape,
+            condition,
             span: TokSpan::new(start, self.pos),
         })
     }

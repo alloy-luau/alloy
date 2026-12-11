@@ -209,6 +209,9 @@ pub fn compile_alx(
     }
 
     output.diagnostics.extend(problems);
+    output
+        .diagnostics
+        .extend(class_tag_problems(src, &blanked, options.target.platform));
 
     for d in struct_props_problems(&blanked, &spans, &options) {
         output.diagnostics.push(d);
@@ -373,7 +376,9 @@ fn component_props_problems(
         let Ok((node, _)) = luaux::markup::parse_node(src, start) else {
             continue;
         };
-        check_node(&node, src, bound, plain, new_solver, &mut out, &mut typed);
+        each_element(&node, src, &mut |e| {
+            check_element(e, src, bound, plain, new_solver, &mut out, &mut typed);
+        });
     }
 
     out.sort_by_key(|d| d.start);
@@ -384,20 +389,14 @@ fn component_props_problems(
     (out, typed)
 }
 
-fn check_node(
-    node: &luaux::markup::Node,
-    src: &str,
-    bound: &HashSet<String>,
-    plain: bool,
-    new_solver: bool,
-    out: &mut Vec<Diagnostic>,
-    typed: &mut Vec<Typed>,
-) {
+/// Calls `f` for each element under a node, the tags inside its holes
+/// included.
+fn each_element(node: &luaux::markup::Node, src: &str, f: &mut dyn FnMut(&luaux::markup::Element)) {
     use luaux::markup::{Child, Node};
 
     let children = match node {
         Node::Element(e) => {
-            check_element(e, src, bound, plain, new_solver, out, typed);
+            f(e);
             &e.children
         }
 
@@ -406,11 +405,11 @@ fn check_node(
 
     for child in children {
         match child {
-            Child::Node(n) => check_node(n, src, bound, plain, new_solver, out, typed),
+            Child::Node(n) => each_element(n, src, f),
 
             // A tag inside a hole is one expression to the markup
             // parser, so its own region is parsed from the text.
-            Child::Expression { expression, span } => {
+            Child::Expression { span, .. } => {
                 let mut at = span.start;
 
                 while let Some(lt) = src.get(at..span.end).and_then(|t| t.find('<')) {
@@ -418,20 +417,60 @@ fn check_node(
 
                     match luaux::markup::parse_node(src, at) {
                         Ok((inner, next)) => {
-                            check_node(&inner, src, bound, plain, new_solver, out, typed);
+                            each_element(&inner, src, f);
                             at = next.max(at + 1);
                         }
 
                         Err(_) => at += 1,
                     }
                 }
-
-                let _ = expression;
             }
 
             _ => {}
         }
     }
+}
+
+/// Each tag that names a Roblox class, off Roblox: a `TargetError` on
+/// the name. `blanked` is the source with the markup blanked. It says
+/// which code a `@cfg` drops on the platform, and a tag there is not
+/// reported.
+fn class_tag_problems(
+    src: &str,
+    blanked: &str,
+    platform: crate::config::Platform,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+
+    if platform.is_roblox() {
+        return out;
+    }
+
+    let dropped = crate::platform::dropped(blanked, platform);
+
+    for (start, _) in luaux::compile::markup_spans(src).unwrap_or_default() {
+        let Ok((node, _)) = luaux::markup::parse_node(src, start) else {
+            continue;
+        };
+
+        each_element(&node, src, &mut |e| {
+            let name = e.name.as_written();
+            // The name follows the `<` of the tag.
+            let at = e.span.start + 1;
+
+            if luaux::roblox::is_class(&name)
+                && !dropped.iter().any(|(a, b)| (*a..*b).contains(&at))
+            {
+                out.push(Diagnostic {
+                    start: at as u32,
+                    end: (at + name.len()) as u32,
+                    message: crate::platform::message(&format!("<{name}>"), platform),
+                });
+            }
+        });
+    }
+
+    out
 }
 
 fn check_element(

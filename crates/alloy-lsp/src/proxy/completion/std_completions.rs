@@ -15,8 +15,12 @@ impl StdReach {
         }
     }
 
+    /// A name of a host module is a local of its import, so no
+    /// `[std] globals` reaches it.
     pub(crate) fn reaches(&self, name: &str) -> bool {
-        self.globals.ambient(name) || self.imported.contains(name)
+        let hosted = alloy::std_names::host_module_of(name).is_some();
+
+        (!hosted && self.globals.ambient(name)) || self.imported.contains(name)
     }
 }
 
@@ -32,7 +36,7 @@ pub(crate) fn std_item(
     kind: u64,
     documentation: Option<String>,
 ) -> Value {
-    let detail = match alloy::std_names::module_of(name) {
+    let detail = match alloy::std_names::home_of(name) {
         Some(module) => format!("alloy:std:{module}"),
 
         None => "alloy:std".to_string(),
@@ -43,7 +47,7 @@ pub(crate) fn std_item(
         item["documentation"] = json!({ "kind": "markdown", "value": d });
     }
 
-    if alloy::std_names::is_std_name(name) && !reach.reaches(name) {
+    if alloy::std_names::home_of(name).is_some() && !reach.reaches(name) {
         let fixes = alloy::std_names::import_fixes(src, &[name]);
         let spec = alloy::std_names::spec_of(name).unwrap_or_default();
         // The quote the edit writes: its own on a new line, else the
@@ -175,9 +179,12 @@ impl State {
 
         let mut items: Vec<Value> = Vec::new();
         let reach = StdReach::of(doc);
+        // The values of the host modules go with them. The answer drops
+        // them at the exit on a platform with no host.
         items.extend(
             alloy::desugar::AMBIENT
                 .iter()
+                .chain(alloy::std_names::HOST_VALUES)
                 .filter(|name| !labels.contains(name))
                 .map(|name| {
                     let kind = match *name {
@@ -315,7 +322,7 @@ impl State {
                 if alloy::std_names::module_of_spec(&entry.spec).is_some()
                     && alloy::std_names::is_std_name(&entry.name)
                 {
-                    let detail = alloy::std_names::module_of(&entry.name)
+                    let detail = alloy::std_names::home_of(&entry.name)
                         .map_or("alloy:std".to_string(), |m| format!("alloy:std:{m}"));
                     push(row(
                         &entry.bound,
@@ -371,6 +378,13 @@ impl State {
                 STD_TRAITS
                     .iter()
                     .map(|name| (*name, 8, keywords::doc(name).map(str::to_string))),
+            )
+            .chain(
+                alloy::std_names::HOST_MODULES
+                    .iter()
+                    .flat_map(|(_, names)| names.iter())
+                    .filter(|name| alloy::std_names::is_host_type(name))
+                    .map(|name| (*name, 7, keywords::doc(name).map(str::to_string))),
             )
             .collect();
 
@@ -464,7 +478,9 @@ pub(crate) const STD_TRAITS: [&str; 13] = [
 
 /// Whether a std name is a type a slot can take.
 pub(crate) fn is_std_type(name: &str) -> bool {
-    alloy::desugar::AMBIENT_TYPES.contains(&name) || STD_TRAITS.contains(&name)
+    alloy::desugar::AMBIENT_TYPES.contains(&name)
+        || STD_TRAITS.contains(&name)
+        || alloy::std_names::is_host_type(name)
 }
 
 /// The type functions Luau's solver holds, with what each one reads.
@@ -559,7 +575,7 @@ pub(crate) fn complete_std_module(doc: &Doc, line: u32, character: u32, result: 
         .collect();
 
     for name in names.into_iter().filter(|n| !held.contains(*n)) {
-        let mut item = json!({ "label": name, "kind": 7, "detail": format!("alloy:std:{}", alloy::std_names::module_of(name).unwrap_or_default()) });
+        let mut item = json!({ "label": name, "kind": 7, "detail": format!("alloy:std:{}", alloy::std_names::home_of(name).unwrap_or_default()) });
 
         if let Some(d) = keywords::doc(name) {
             item["documentation"] = json!({ "kind": "markdown", "value": d });

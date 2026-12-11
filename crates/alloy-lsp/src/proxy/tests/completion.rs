@@ -4863,13 +4863,16 @@ pub(crate) fn a_contract_condition_decides_the_members_it_offers() {
     assert_eq!(labels("false", fields), [] as [&str; 0]);
 }
 
-/// Off the Roblox target, completion offers no syntax only Roblox runs:
-/// the remote keywords and attributes, `@game`, the Roblox classes, and
-/// the std modules that call Roblox services. A name the file declares
-/// stays, even one spelled `message`.
+/// Completion offers what the platform runs. Off Roblox it drops the
+/// syntax only Roblox runs: the remote keywords and attributes, `@game`,
+/// the Roblox classes, and the std modules that call Roblox services.
+/// Where there is no host it drops the std modules that need one. A name
+/// the file declares stays, even one spelled `message`.
 #[test]
-fn roblox_only_items_drop_by_kind_and_source() {
-    let mut result = json!([
+fn off_target_items_drop_by_kind_and_source() {
+    use alloy::config::Platform;
+
+    let answer = json!([
         { "label": "remote", "kind": 14 },
         { "label": "message", "kind": 6 },
         { "label": "ratelimit", "kind": 14 },
@@ -4877,55 +4880,71 @@ fn roblox_only_items_drop_by_kind_and_source() {
         { "label": "Part", "kind": 7, "detail": "roblox" },
         { "label": "Frame", "kind": 7, "detail": "Roblox class" },
         { "label": "Net", "kind": 7, "detail": "alloy:std:net" },
+        { "label": "@alloy/std/net", "kind": 9, "detail": "alloy:std" },
         { "label": "HashMap", "kind": 7, "detail": "alloy:std:collections" },
         { "label": "case", "kind": 14, "detail": "Alloy keyword" },
+        { "label": "Fs", "kind": 7, "detail": "alloy:std:fs" },
+        { "label": "Process", "kind": 7, "detail": "auto-import: import { Process } from '@alloy/std/process'" },
+        { "label": "io", "kind": 9, "detail": "@alloy/std/io" },
+        { "label": "@alloy/std/system", "kind": 9, "detail": "alloy:std" },
+        { "label": "Iter", "kind": 7, "detail": "alloy:std:iter" },
     ]);
-    crate::proxy::completion::drop_roblox_items(&mut result);
-    let kept: Vec<&str> = result
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["label"].as_str().unwrap())
-        .collect();
-    assert_eq!(kept, ["message", "HashMap", "case"]);
+    let kept = |platform: Platform| -> Vec<String> {
+        let mut result = answer.clone();
+        crate::proxy::completion::drop_off_target(&mut result, platform);
+
+        result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let core = ["message", "HashMap", "case", "Iter"];
+    let host = ["Fs", "Process", "io", "@alloy/std/system"];
+
+    assert_eq!(kept(Platform::Luau), core);
+
+    for platform in [Platform::Lune, Platform::Lute] {
+        let want: Vec<&str> = core[..3]
+            .iter()
+            .chain(&host)
+            .chain(&core[3..])
+            .copied()
+            .collect();
+        assert_eq!(kept(platform), want, "{platform:?}");
+    }
+
+    // Roblox keeps its own layer and has no host.
+    let roblox = kept(Platform::Roblox);
+    assert_eq!(roblox.len(), answer.as_array().unwrap().len() - host.len());
+    assert!(
+        !roblox.iter().any(|l| host.contains(&l.as_str())),
+        "{roblox:?}"
+    );
+    assert!(crate::proxy::completion::has_off_target(
+        &answer,
+        Platform::Roblox
+    ));
+    assert!(!crate::proxy::completion::has_off_target(
+        &json!([{ "label": "Net", "kind": 7, "detail": "alloy:std:net" }]),
+        Platform::Roblox
+    ));
 
     let mut listed =
         json!({ "isIncomplete": false, "items": [{ "label": "parallel", "kind": 14 }] });
-    crate::proxy::completion::drop_roblox_items(&mut listed);
+    crate::proxy::completion::drop_off_target(&mut listed, Platform::Lune);
     assert_eq!(listed["items"], json!([]));
 }
 
 /// The filter reads the `[target]` of the file's project. A completion
-/// request about a `lune` file gets an answer with no Roblox items, and
-/// one about a file with no `[target]` gets them all.
+/// request about a `lune` file gets an answer with no Roblox items and
+/// with the host modules of the std. One about a file with no `[target]`
+/// gets the Roblox items and no host module, and `luau` gets neither.
 #[test]
-fn the_target_of_the_project_decides_the_roblox_items() {
-    use super::documents::Recorder;
-    use std::sync::{Arc, Mutex};
-
-    let answer = |toml: &str| {
-        let dir = std::env::temp_dir().join(format!(
-            "alloy-target-{}-{}",
-            std::process::id(),
-            toml.len()
-        ));
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("alloy.toml"), toml).unwrap();
-        std::fs::write(dir.join("src/main.aly"), "\n").unwrap();
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let server = Arc::new(Server::new(
-            Box::new(std::io::sink()),
-            Box::new(Recorder(Arc::clone(&log))),
-            Vec::new(),
-            None,
-        ));
-        {
-            let mut st = server.state.lock().unwrap();
-            st.root = Some(dir.clone());
-            st.mirror = dir.join("mirror");
-        }
-        let uri = path_to_uri(&dir.join("src/main.aly"));
-        server.open_doc(&uri, "\n".to_string(), 1, true);
+fn the_target_of_the_project_decides_the_items() {
+    let answer = |name: &str, toml: &str| {
+        let (server, uri, log) = project_server(name, toml, "\n");
         log.lock().unwrap().clear();
 
         server.handle_client(json!({
@@ -4937,18 +4956,26 @@ fn the_target_of_the_project_decides_the_roblox_items() {
         // The child's answer, as luau-lsp and the proxy's own items give it.
         server.respond(
             &json!(7),
-            json!([{ "label": "remote", "kind": 14 }, { "label": "local", "kind": 14 }]),
+            json!([
+                { "label": "remote", "kind": 14 },
+                { "label": "local", "kind": 14 },
+                { "label": "Fs", "kind": 7, "detail": "auto-import: import { Fs } from '@alloy/std/fs'" },
+            ]),
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        remove_project(&uri);
         let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
 
-        text.contains("\"remote\"")
-    };
+        assert!(text.contains("\"local\""), "{text}");
 
-    assert!(!answer(
-        "[build]\nin = \"src\"\nout = \"build\"\n\n[target]\nplatform = \"lune\"\n"
-    ));
-    assert!(answer("[build]\nin = \"src\"\nout = \"build\"\n"));
+        (text.contains("\"remote\""), text.contains("\"Fs\""))
+    };
+    let on = |platform: &str| LUNE.replace("lune", platform);
+
+    assert_eq!(answer("items-lune", LUNE), (false, true));
+    assert_eq!(answer("items-lute", &on("lute")), (false, true));
+    assert_eq!(answer("items-luau", &on("luau")), (false, false));
+    assert_eq!(answer("items-roblox", &on("roblox")), (true, false));
+    assert_eq!(answer("items-none", NO_TARGET), (true, false));
 }
 
 /// A server over one file of a project with the given `alloy.toml`, the
@@ -5085,6 +5112,122 @@ fn a_hover_on_a_roblox_form_names_the_roblox_target() {
     assert!(!hover(LUNE, 2, 1).contains("Roblox syntax"));
     assert!(!hover(NO_TARGET, 0, 2).contains("Roblox syntax"));
     assert!(!hover_in(imported, NO_TARGET, 1, 7).contains("Roblox syntax"));
+}
+
+/// A std module that needs a host reports on Roblox and on the plain VM,
+/// and a hover there says which platforms have it: on the path of the
+/// import, and on a use of a name the import binds. On Lune the import
+/// has no report and no note.
+#[test]
+fn a_hover_on_a_host_module_names_its_platforms() {
+    let source = "import { Fs } from \"@alloy/std/fs\"\nprint(Fs.exists(\"a\"))\n";
+    let hover_in = |source: &str, name: &str, toml: &str, line: u32, character: u32| -> String {
+        let (server, uri, log) = project_server(name, toml, source);
+        log.lock().unwrap().clear();
+        server.handle_client(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": line, "character": character } },
+        }));
+
+        if log.lock().unwrap().is_empty() {
+            server.respond(&json!(9), Value::Null);
+        }
+
+        remove_project(&uri);
+
+        String::from_utf8(log.lock().unwrap().clone()).unwrap()
+    };
+    let hover = |name: &str, toml: &str, line: u32, character: u32| {
+        hover_in(source, name, toml, line, character)
+    };
+    let luau = LUNE.replace("lune", "luau");
+
+    for (name, toml, platform) in [
+        ("host-none", NO_TARGET, "roblox"),
+        ("host-luau", &luau, "luau"),
+    ] {
+        let note = format!(
+            "needs the lune or lute platform, and [target] platform is \\\"{platform}\\\"."
+        );
+        let path = hover(name, toml, 0, 25);
+        assert!(path.contains(&format!("@alloy/std/fs {note}")), "{path}");
+        assert!(!path.contains("It needs"), "{path}");
+
+        let used = hover(name, toml, 1, 7);
+        assert!(used.contains(&format!("Fs {note}")), "{used}");
+    }
+
+    assert!(!hover("host-lune", LUNE, 0, 25).contains("needs the lune"));
+    assert!(!hover("host-lune", LUNE, 1, 7).contains("needs the lune"));
+
+    // The name in the import list reads its entry, which names the
+    // platforms on every one.
+    let listed = hover("host-lune", LUNE, 0, 10);
+    assert!(
+        listed.contains("Files and directories, from the std"),
+        "{listed}"
+    );
+    assert!(listed.contains("or `\\\"lute\\\"`"), "{listed}");
+
+    // A `File` of the file's own is no std name: the child answers.
+    let own = "import { File } from \"./file\"\nprint(File)\n";
+    assert!(!hover_in(own, "host-own", NO_TARGET, 0, 10).contains("A stream over one file"));
+    assert!(!hover_in(own, "host-own", LUNE, 0, 10).contains("A stream over one file"));
+
+    // The report is the one the build gives.
+    let (server, uri, _) = project_server("host-report", NO_TARGET, source);
+    let found: Vec<Value> = server
+        .state
+        .lock()
+        .unwrap()
+        .full_diagnostics(&uri, Vec::new())
+        .into_iter()
+        .filter(|d| {
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("lune or lute"))
+        })
+        .collect();
+    remove_project(&uri);
+
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0]["message"],
+        "TargetError: @alloy/std/fs needs the lune or lute platform, and [target] platform is \"roblox\""
+    );
+    assert_eq!(found[0]["range"], range_value((0, 19), (0, 34)));
+}
+
+/// The mirror of a `lune` project holds the host modules beside the
+/// runtime. The shadow of a file requires them by the alias of the
+/// runtime, so the child types `Fs` with no definitions file. A project
+/// with no host gets neither file.
+#[test]
+fn the_mirror_holds_the_host_modules_where_there_is_a_host() {
+    let source = "import { Fs } from \"@alloy/std/fs\"\nprint(Fs.exists(\"a\"))\n";
+    let mirrored = |name: &str, toml: &str| {
+        let (server, uri, _) = project_server(name, toml, source);
+        let st = server.state.lock().unwrap();
+        let file = uri_to_path(&uri).expect("a file");
+        let root = file.parent().and_then(Path::parent).expect("the root");
+        let host = st.mirror_path(&root.join("build/alloy/std/host.luau"));
+        let found = (
+            host.is_file(),
+            host.with_file_name("backend.luau").is_file(),
+            st.docs[&uri]
+                .output
+                .as_ref()
+                .is_some_and(|o| o.check.contains("require(\"@alloy/std/host\")")),
+        );
+        remove_project(&uri);
+
+        found
+    };
+
+    assert_eq!(mirrored("mirror-lune", LUNE), (true, true, true));
+    assert_eq!(mirrored("mirror-none", NO_TARGET), (false, false, false));
 }
 
 /// `[flux] roblox_types` decides what the child loads, and its default

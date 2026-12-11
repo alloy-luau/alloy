@@ -797,6 +797,13 @@ fn write_modules(
         std::fs::write(&path, text)?;
     }
 
+    // A test that reaches `Fs` or a neighbour requires the host module.
+    // The native VM of lest has no host, so such a suite runs with
+    // `backend = "lune"` or `"lute"`.
+    for (path, text) in crate::runtime::host_files(&dir, config.target.platform) {
+        std::fs::write(&path, text)?;
+    }
+
     std::fs::write(dir.join("shim.luau"), crate::SHIM)?;
     let exclude = crate::build::globs(&config.build.exclude)?;
     let written = crate::build::written_dirs(root, config);

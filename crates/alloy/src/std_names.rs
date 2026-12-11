@@ -55,6 +55,48 @@ pub const MODULES: &[(&str, &[&str])] = &[
     ("roblox", &["R15Character", "R6Character", "Attributes"]),
 ];
 
+/// The std modules that need a host, with the names each holds: files,
+/// processes and a terminal. Lune and Lute have a host. Roblox and the
+/// plain VM have none, and an import of one of these is a `TargetError`
+/// there.
+///
+/// The table stands beside `MODULES`. No name here is ambient: the
+/// import binds each one as a local. So a file on Roblox with a `File`
+/// or a `System` of its own reads as it did.
+pub const HOST_MODULES: &[(&str, &[&str])] = &[
+    ("fs", &["Fs", "File", "FileInfo"]),
+    ("process", &["Process", "ProcessOptions", "ProcessOutput"]),
+    ("io", &["Stdio", "IoError"]),
+    ("system", &["System"]),
+];
+
+/// The names of `HOST_MODULES` that are values. Each other name is a
+/// type.
+pub const HOST_VALUES: &[&str] = &["Fs", "Process", "Stdio", "System"];
+
+/// The host module a name sits in.
+pub fn host_module_of(name: &str) -> Option<&'static str> {
+    HOST_MODULES
+        .iter()
+        .find(|(_, names)| names.contains(&name))
+        .map(|(module, _)| *module)
+}
+
+/// Whether a name of a host module is a type.
+pub fn is_host_type(name: &str) -> bool {
+    host_module_of(name).is_some() && !HOST_VALUES.contains(&name)
+}
+
+/// The module a name sits in, a host module too.
+pub fn home_of(name: &str) -> Option<&'static str> {
+    module_of(name).or_else(|| host_module_of(name))
+}
+
+/// Whether a std module is one of `HOST_MODULES`.
+pub fn is_host_module(module: &str) -> bool {
+    HOST_MODULES.iter().any(|(m, _)| *m == module)
+}
+
 /// The attributes each std module holds. serde's options go with the
 /// derives that read them, so a file imports them the way it imports
 /// `Serialize`, or reaches them through a star import: `@serde.skip`.
@@ -88,6 +130,7 @@ pub fn module_of(name: &str) -> Option<&'static str> {
 pub fn spec_of(name: &str) -> Option<String> {
     module_of(name)
         .or_else(|| attribute_module(name))
+        .or_else(|| host_module_of(name))
         .map(|m| format!("{PREFIX}/{m}"))
 }
 
@@ -117,12 +160,17 @@ pub fn names_in(module: &str) -> Option<Vec<&'static str>> {
             MODULES
                 .iter()
                 .chain(ATTRIBUTES)
+                .chain(HOST_MODULES)
                 .flat_map(|(_, n)| n.iter().copied())
                 .collect(),
         );
     }
 
-    let names = MODULES.iter().find(|(m, _)| *m == module)?.1;
+    let names = MODULES
+        .iter()
+        .chain(HOST_MODULES)
+        .find(|(m, _)| *m == module)?
+        .1;
     let attributes = ATTRIBUTES
         .iter()
         .find(|(m, _)| *m == module)
@@ -224,9 +272,14 @@ impl<'de> Deserialize<'de> for Globals {
     }
 }
 
-/// Every std name, in module order.
+/// Every std name `[std] globals` can make ambient, in module order.
+/// An import binds a name of a host module, so the list has none.
 pub fn every_name() -> Vec<&'static str> {
-    names_in("").unwrap_or_default()
+    MODULES
+        .iter()
+        .chain(ATTRIBUTES)
+        .flat_map(|(_, n)| n.iter().copied())
+        .collect()
 }
 
 /// The report for a std name a file writes with no import.
@@ -409,7 +462,10 @@ pub fn import_fixes(src: &str, names: &[&str]) -> Vec<Fix> {
     let mut seen: HashSet<&str> = HashSet::new();
 
     for name in names {
-        let Some(module) = module_of(name).or_else(|| attribute_module(name)) else {
+        let Some(module) = module_of(name)
+            .or_else(|| attribute_module(name))
+            .or_else(|| host_module_of(name))
+        else {
             continue;
         };
 
@@ -527,7 +583,7 @@ mod tests {
     fn the_article_lists_every_module() {
         let article = crate::docs::lookup("topic:std").expect("the std article");
 
-        for (module, names) in MODULES {
+        for (module, names) in MODULES.iter().chain(HOST_MODULES) {
             let line = format!("{PREFIX}/{module}");
             let row = article
                 .lines()

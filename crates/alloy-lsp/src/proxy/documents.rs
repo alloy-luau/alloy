@@ -165,6 +165,17 @@ impl State {
         }
     }
 
+    /// Writes the host modules of a platform beside the runtime under
+    /// `dir`, once. They carry the types of `Fs` and its neighbours, so
+    /// the child reads an import of one with no definitions file.
+    pub(crate) fn ensure_host(&self, dir: &Path, platform: alloy::config::Platform) {
+        for (real, text) in alloy::runtime::host_files(dir, platform) {
+            if self.runtimes.borrow_mut().insert(real.clone()) {
+                self.write_mirror(&real, text);
+            }
+        }
+    }
+
     /// Writes a mirror file, creating its directories. A data file also
     /// writes the module the build makes of it, `x.json` as `x.luau`.
     /// Returns whether the file changed.
@@ -864,6 +875,10 @@ impl Server {
             for (real, text) in alloy::runtime::files(&dir) {
                 st.runtimes.borrow_mut().insert(real.clone());
                 st.write_mirror(&real, text);
+            }
+
+            if let Some(config) = &config {
+                st.ensure_host(&dir, config.target.platform);
             }
 
             // The child reports on each module of the runtime, and none

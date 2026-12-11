@@ -957,14 +957,20 @@ impl Platform {
         Platform::ALL.into_iter().find(|p| p.name() == name)
     }
 
+    /// Whether the platform has files, processes and a terminal: the
+    /// host the std modules of `std_names::HOST_MODULES` call. Roblox
+    /// and the plain VM have none.
+    pub fn has_host(self) -> bool {
+        matches!(self, Platform::Lune | Platform::Lute)
+    }
+
     /// The Luau release a platform has when `[target] luau` is unset.
-    /// Roblox and the plain VM run the newest Luau. Lune 0.10.4 holds
-    /// Luau 0.694 and refuses `const`. Lute takes the same floor until a
-    /// release of it is checked.
+    /// Roblox and the plain VM run the newest Luau, and Lute 1.0.0
+    /// parses `const`. Lune 0.10.4 holds Luau 0.694 and refuses it.
     pub fn luau(self) -> u32 {
         match self {
-            Platform::Roblox | Platform::Luau => LUAU_CONST,
-            Platform::Lune | Platform::Lute => 694,
+            Platform::Roblox | Platform::Luau | Platform::Lute => LUAU_CONST,
+            Platform::Lune => 694,
         }
     }
 }

@@ -1831,6 +1831,11 @@ impl Deps {
 
         self.artifacts
             .extend(crate::runtime::files(&out).map(|(path, text)| (path, text.to_string())));
+        self.artifacts.extend(
+            crate::runtime::host_files(&out, config.target.platform)
+                .into_iter()
+                .map(|(path, text)| (path, text.to_string())),
+        );
 
         Ok(Dep { input, out })
     }

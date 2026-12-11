@@ -70,6 +70,41 @@ pub const SOURCE: &str = concat!(
     include_str!("../std/alloy/std/roblox.luau"),
 );
 
+/// `std/host.luau`: the std modules that need a host, `@alloy/std/fs`,
+/// `process`, `io` and `system`. An import of one requires this file, so
+/// it is no part of `FILES`, which the main module loads whole.
+pub const HOST: &str = include_str!("../std/alloy/std/host.luau");
+
+/// The calls `host.luau` makes, for Lune and for Lute. A build writes
+/// the one of its platform as `std/backend.luau`, so the output holds
+/// no require of the other runtime's library.
+const BACKEND_LUNE: &str = include_str!("../std/alloy/std/backend_lune.luau");
+const BACKEND_LUTE: &str = include_str!("../std/alloy/std/backend_lute.luau");
+
+/// The host modules of a platform, under an output root. A platform
+/// with no host takes none.
+pub fn host_files(out: &Path, platform: Platform) -> Vec<(PathBuf, &'static str)> {
+    let backend = match platform {
+        Platform::Lune => BACKEND_LUNE,
+
+        Platform::Lute => BACKEND_LUTE,
+
+        _ => return Vec::new(),
+    };
+    let dir = out.join(DIR).join("std");
+
+    vec![
+        (dir.join("host.luau"), HOST),
+        (dir.join("backend.luau"), backend),
+    ]
+}
+
+/// The path that requires the host module, from the path that requires
+/// the runtime: `./alloy/std/host` from `./alloy`.
+pub fn host_require(std_require: &str) -> String {
+    format!("{std_require}/std/host")
+}
+
 /// The main module on disk, under an output root.
 pub fn main_file(out: &Path) -> PathBuf {
     out.join(DIR).join(FILES[0].0)
@@ -152,6 +187,11 @@ pub fn files_for(out: &Path, platform: Platform) -> Vec<(PathBuf, Cow<'static, s
     FILES
         .iter()
         .filter_map(|(rel, text)| Some((dir.join(rel), module_for(rel, text, platform)?)))
+        .chain(
+            host_files(out, platform)
+                .into_iter()
+                .map(|(path, text)| (path, Cow::Borrowed(text))),
+        )
         .collect()
 }
 
@@ -369,20 +409,22 @@ mod tests {
                 .iter()
                 .map(|(p, _)| p.to_string_lossy().replace('\\', "/"))
                 .collect();
+            let mut want = vec![
+                "out/alloy/init.luau",
+                "out/alloy/std/core.luau",
+                "out/alloy/std/signal.luau",
+                "out/alloy/std/width.luau",
+                "out/alloy/std/types.luau",
+                "out/alloy/std/traits.luau",
+                "out/alloy/std/serde.luau",
+            ];
 
-            assert_eq!(
-                names,
-                [
-                    "out/alloy/init.luau",
-                    "out/alloy/std/core.luau",
-                    "out/alloy/std/signal.luau",
-                    "out/alloy/std/width.luau",
-                    "out/alloy/std/types.luau",
-                    "out/alloy/std/traits.luau",
-                    "out/alloy/std/serde.luau",
-                ],
-                "{platform:?}"
-            );
+            // The host modules go where there is a host.
+            if platform.has_host() {
+                want.extend(["out/alloy/std/host.luau", "out/alloy/std/backend.luau"]);
+            }
+
+            assert_eq!(names, want, "{platform:?}");
 
             let main = &files[0].1;
 
@@ -449,6 +491,53 @@ mod tests {
         // Each rewrite keeps the line count of the module.
         for text in [&lune, &lute, &luau] {
             assert_eq!(text.lines().count(), source.lines().count());
+        }
+    }
+
+    /// A build holds the library of its own runtime alone: Lune does
+    /// not resolve `@lute/fs`, and Lute does not resolve `@lune/fs`.
+    #[test]
+    fn a_build_requires_the_library_of_its_platform_alone() {
+        for (platform, own, other) in [
+            (Platform::Lune, "@lune/", "@lute/"),
+            (Platform::Lute, "@lute/", "@lune/"),
+        ] {
+            let files = files_for(Path::new("out"), platform);
+            let backend = &files.last().unwrap().1;
+
+            assert!(backend.contains(&format!("require(\"{own}fs\")")));
+
+            for (path, text) in &files {
+                assert!(
+                    !text.contains(&format!("require(\"{other}")),
+                    "{} requires a library of the other runtime",
+                    path.display()
+                );
+            }
+        }
+
+        // Each backend has every call `host.luau` makes.
+        for call in HOST.split("backend.").skip(1) {
+            let name: String = call
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+
+            if name.is_empty() || name == "luau" {
+                continue;
+            }
+
+            for backend in [BACKEND_LUNE, BACKEND_LUTE] {
+                assert!(
+                    backend.contains(&format!("backend.{name} = "))
+                        || backend.contains(&format!("function backend.{name}(")),
+                    "a backend has no `{name}`"
+                );
+            }
+        }
+
+        for platform in [Platform::Roblox, Platform::Luau] {
+            assert!(host_files(Path::new("out"), platform).is_empty());
         }
     }
 

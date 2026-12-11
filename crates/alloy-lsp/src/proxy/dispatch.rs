@@ -42,11 +42,12 @@ pub struct Server {
     /// How many documents this server compiled. The speed tests read
     /// it: one key compiles one document, whatever imports it.
     pub(crate) compiles: std::sync::atomic::AtomicUsize,
-    /// The ids of the completion requests about a file whose `[target]`
-    /// is not Roblox. `to_client` drops the Roblox-only items from the
-    /// answer to each. The answer leaves from many places, and every one
-    /// goes through `to_client`.
-    pub(crate) off_target: Mutex<std::collections::HashSet<String>>,
+    /// The id of each completion request, with the `[target]` platform
+    /// of its file. `to_client` drops from the answer the items that
+    /// platform does not run: the Roblox layer off Roblox, and the host
+    /// modules of the std where there is no host. The answer leaves from
+    /// many places, and every one goes through `to_client`.
+    pub(crate) off_target: Mutex<HashMap<String, alloy::config::Platform>>,
     /// The ids of the hover requests on a form the platform of the file
     /// does not take, each with the note for its answer. `to_client`
     /// adds the note, for the same reason.
@@ -80,7 +81,7 @@ impl Server {
             reads,
             held: Mutex::new(None),
             compiles: std::sync::atomic::AtomicUsize::new(0),
-            off_target: Mutex::new(std::collections::HashSet::new()),
+            off_target: Mutex::new(HashMap::new()),
             target_notes: Mutex::new(HashMap::new()),
         }
     }
@@ -197,7 +198,7 @@ impl Server {
     }
 
     pub(crate) fn to_client(&self, message: &Value) {
-        let off_target = message.get("id").map(id_key).is_some_and(|k| {
+        let platform = message.get("id").map(id_key).and_then(|k| {
             self.off_target
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -210,15 +211,18 @@ impl Server {
                 .remove(&k)
         });
         let filtered;
-        let message = match message.get("result") {
-            Some(_) if off_target => {
+        let message = match (message.get("result"), platform) {
+            // Most answers hold no such item, and go out as they are.
+            (Some(result), Some(p)) if super::completion::has_off_target(result, p) => {
                 let mut m = message.clone();
-                super::completion::drop_roblox_items(&mut m["result"]);
+                super::completion::drop_off_target(&mut m["result"], p);
                 filtered = m;
                 &filtered
             }
 
-            Some(hover) => match note {
+            (Some(_), Some(_)) => message,
+
+            (Some(hover), None) => match note {
                 Some(note) => {
                     let mut m = message.clone();
                     m["result"] = super::hover::with_note(hover, &note);
@@ -229,7 +233,7 @@ impl Server {
                 None => message,
             },
 
-            None => message,
+            (None, _) => message,
         };
         let mut w = self.client_out.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -238,23 +242,25 @@ impl Server {
         }
     }
 
-    /// Whether a file builds for Roblox: the `[target] platform` of the
+    /// The platform a file builds for: the `[target] platform` of the
     /// nearest `alloy.toml`, Roblox when there is none.
-    pub(crate) fn roblox_target(&self, uri: &str) -> bool {
+    pub(crate) fn platform_of(&self, uri: &str) -> alloy::config::Platform {
         let Some(path) = uri_to_path(uri) else {
-            return true;
+            return alloy::config::Platform::Roblox;
         };
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
         st.config_at(path.parent().unwrap_or(&path))
-            .is_none_or(|p| p.1.target.platform.is_roblox())
+            .map_or(alloy::config::Platform::Roblox, |p| p.1.target.platform)
     }
 
     /// The note for a hover on a form that is a `TargetError` in its
-    /// file: the form needs the `roblox` target. A use of a std name
-    /// takes the note of the import that carries the report.
+    /// file: the form needs the `roblox` target, or a std module needs
+    /// a host. A use of a std name takes the note of the import that
+    /// carries the report.
     fn target_note(&self, uri: &str, message: &Value) -> Option<String> {
-        const REST: &str = " is Roblox syntax";
+        const ROBLOX: &str = " is Roblox syntax";
+        const HOST: &str = " needs the lune or lute platform";
 
         let (line, character) = position_of_message(message)?;
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,19 +278,23 @@ impl Server {
         let report = here.or_else(|| {
             let caret = Caret::at(&doc.source, line, character)?;
             let word = &doc.source[caret.start..caret.end];
-            let module = alloy::std_names::module_of(word)?;
+            let module = alloy::std_names::home_of(word)?;
 
             errors().find_map(|d| {
-                let (form, rest) = d.message.split_at(d.message.find(REST)?);
+                let at = d.message.find(ROBLOX).or_else(|| d.message.find(HOST))?;
+                let (form, rest) = d.message.split_at(at);
 
                 (form == word || alloy::std_names::module_of_spec(form) == Some(module))
                     .then(|| format!("{word}{rest}"))
             })
         })?;
 
-        Some(format!(
-            "{report}. It needs `[target] platform = \"roblox\"`."
-        ))
+        // The report of a host module names the platforms itself.
+        Some(match report.contains(ROBLOX) {
+            true => format!("{report}. It needs `[target] platform = \"roblox\"`."),
+
+            false => format!("{report}."),
+        })
     }
 
     pub(crate) fn respond(&self, id: &Value, result: Value) {
@@ -968,12 +978,12 @@ impl Server {
 
                 if m == "textDocument/completion"
                     && let Some(id) = message.get("id")
-                    && !self.roblox_target(&uri)
                 {
+                    let platform = self.platform_of(&uri);
                     self.off_target
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(id_key(id));
+                        .insert(id_key(id), platform);
                 }
 
                 if m == "textDocument/hover"

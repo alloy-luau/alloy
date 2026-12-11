@@ -483,13 +483,28 @@ impl<'s> Desugar<'s> {
     /// writes nothing. An alias writes a local and a type for it, and a
     /// star import binds the runtime itself, so `c.HashMap` reads both
     /// the value and the type.
+    ///
+    /// A name of a host module, `Fs` of `@alloy/std/fs`, is a local the
+    /// import binds: the runtime keeps those modules in a file of their
+    /// own, which the import requires. A platform with no host reports
+    /// the import.
     fn std_import(&mut self, i: &Import, spec: &str, module: &str) {
-        use crate::std_names::{MODULES, PREFIX};
+        use crate::std_names::{HOST_MODULES, HOST_VALUES, MODULES, PREFIX};
 
         let anchor = self.byte_start(i.span);
+        let platform = self.options.target.platform;
+        let hosted = crate::std_names::is_host_module(module);
+
+        if hosted && !platform.has_host() {
+            self.diagnose(i.path, &crate::platform::host_message(spec, platform));
+
+            return;
+        }
+
         let Some(names) = crate::std_names::names_in(module) else {
             let modules: Vec<String> = MODULES
                 .iter()
+                .chain(HOST_MODULES.iter().filter(|_| platform.has_host()))
                 .map(|(m, _)| format!("\"{PREFIX}/{m}\""))
                 .collect();
             let message = format!(
@@ -501,11 +516,22 @@ impl<'s> Desugar<'s> {
             return;
         };
         let mut lines: Vec<String> = Vec::new();
+        // The local that holds the host module, once a line binds it.
+        let mut host: Option<String> = None;
+        let host_path = luau_string(&crate::runtime::host_require(&self.options.std_require));
         let specs = match &i.kind {
             ImportKind::Namespace(n, specs) => {
                 let name = self.text_of(*n).to_string();
-                let std = self.require_text(&luau_string(&self.options.std_require));
+                let std = match hosted {
+                    true => self.require_text(&host_path),
+
+                    false => self.require_text(&luau_string(&self.options.std_require)),
+                };
                 lines.push(format!("local {name} = {std}"));
+
+                if hosted {
+                    host = Some(name);
+                }
 
                 specs
             }
@@ -537,6 +563,41 @@ impl<'s> Desugar<'s> {
                     None => format!("the std has no `{name}`"),
                 };
                 self.diagnose(s.name, &message);
+
+                continue;
+            }
+
+            if crate::std_names::host_module_of(&name).is_some() {
+                // Through the facade the name is what needs the host.
+                if !platform.has_host() {
+                    self.diagnose(s.name, &crate::platform::host_message(&name, platform));
+
+                    continue;
+                }
+
+                let from = match &host {
+                    Some(from) => from.clone(),
+
+                    None => {
+                        let from = self.next_import_temp();
+                        let std = self.require_text(&host_path);
+                        lines.push(format!("local {from} = {std}"));
+                        host = Some(from.clone());
+
+                        from
+                    }
+                };
+                let local = match s.alias {
+                    Some(alias) => self.text_of(alias).to_string(),
+
+                    None => name.clone(),
+                };
+                let word = match HOST_VALUES.contains(&name.as_str()) {
+                    true => "local",
+
+                    false => "type",
+                };
+                lines.push(format!("{word} {local} = {from}.{name}"));
 
                 continue;
             }

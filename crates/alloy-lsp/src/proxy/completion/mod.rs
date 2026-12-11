@@ -1923,13 +1923,24 @@ const ROBLOX_ATTRIBUTES: &[&str] = &[
     "wire",
 ];
 
-/// The std modules that call Roblox services.
-const ROBLOX_STD: &[&str] = &[
-    "alloy:std:net",
-    "alloy:std:roblox",
-    "@alloy/std/net",
-    "@alloy/std/roblox",
-];
+/// Whether a completion item offers a std module of `modules`, or a
+/// name of one: the module in an import path, the path whole, the name
+/// in scope, and the name as an auto-import.
+fn of_std_modules(item: &Value, modules: &[&str]) -> bool {
+    let label = item["label"].as_str().unwrap_or_default();
+    let detail = item["detail"].as_str().unwrap_or_default();
+
+    // Most items name no std module, so they stop here.
+    if !detail.contains("alloy") && !label.starts_with('@') {
+        return false;
+    }
+
+    modules.iter().any(|m| {
+        let spec = format!("{}/{m}", alloy::std_names::PREFIX);
+
+        detail == format!("alloy:std:{m}") || detail.contains(&spec) || label == spec
+    })
+}
 
 /// Whether a completion item offers syntax that only Roblox runs. A
 /// name the file declares is never one: a keyword item is kind 14 or a
@@ -1948,20 +1959,46 @@ pub(crate) fn roblox_only(item: &Value) -> bool {
             .as_str()
             .is_some_and(|d| d.contains("holds under RunService:"))
         || matches!(detail, "roblox" | "Roblox class")
-        || ROBLOX_STD.iter().any(|m| detail.contains(m))
+        || of_std_modules(item, alloy::platform::ROBLOX_STD)
 }
 
-/// Drops the items `roblox_only` names from a completion answer: a list
-/// of items, or a list under `items`.
-pub(crate) fn drop_roblox_items(result: &mut Value) {
-    let list = match result {
-        Value::Array(_) => result,
+/// Whether a completion item offers a std module that needs a host, or
+/// a name of one. Roblox and the plain VM have no host.
+pub(crate) fn host_only(item: &Value) -> bool {
+    let modules: Vec<&str> = alloy::std_names::HOST_MODULES
+        .iter()
+        .map(|(m, _)| *m)
+        .collect();
 
-        _ => &mut result["items"],
-    };
+    of_std_modules(item, &modules)
+}
 
-    if let Some(items) = list.as_array_mut() {
-        items.retain(|i| !roblox_only(i));
+/// Whether a platform does not run what a completion item offers.
+fn off_target(item: &Value, platform: alloy::config::Platform) -> bool {
+    (!platform.is_roblox() && roblox_only(item)) || (!platform.has_host() && host_only(item))
+}
+
+/// The items of a completion answer: a list, or a list under `items`.
+fn answer_items(result: &mut Value) -> Option<&mut Vec<Value>> {
+    match result {
+        Value::Array(items) => Some(items),
+
+        _ => result.get_mut("items")?.as_array_mut(),
+    }
+}
+
+/// Whether a completion answer holds an item its platform does not run.
+pub(crate) fn has_off_target(result: &Value, platform: alloy::config::Platform) -> bool {
+    result
+        .as_array()
+        .or_else(|| result["items"].as_array())
+        .is_some_and(|items| items.iter().any(|i| off_target(i, platform)))
+}
+
+/// Drops the items a platform does not run from a completion answer.
+pub(crate) fn drop_off_target(result: &mut Value, platform: alloy::config::Platform) {
+    if let Some(items) = answer_items(result) {
+        items.retain(|i| !off_target(i, platform));
     }
 }
 

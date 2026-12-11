@@ -561,6 +561,12 @@ pub fn analyze(
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     crate::runtime::write(&out).map_err(|e| e.to_string())?;
 
+    // The host modules carry the types of `Fs` and its neighbours, so a
+    // project on Lune or Lute needs no definitions file for them.
+    for (path, text) in crate::runtime::host_files(&out, config.target.platform) {
+        std::fs::write(path, text).map_err(|e| e.to_string())?;
+    }
+
     let mut sources: Vec<PathBuf> = Vec::new();
     let mut definitions: Vec<PathBuf> = Vec::new();
 

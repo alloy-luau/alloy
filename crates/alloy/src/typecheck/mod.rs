@@ -361,6 +361,14 @@ fn link_entry(from: &Path, to: &Path) -> bool {
             std::os::windows::fs::symlink_file(from, to).is_ok() || std::fs::copy(from, to).is_ok()
         }
     }
+
+    // A browser has no file system to link in. The playground does not
+    // build a mirror, so no caller reaches this arm.
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (from, to);
+        false
+    }
 }
 
 /// A junction at `to` that points at the folder `from`. The std has no

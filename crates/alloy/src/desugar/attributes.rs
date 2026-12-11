@@ -2250,7 +2250,11 @@ impl<'s> Desugar<'s> {
     /// `AlloyExperimentalTableShuffle`. A local named `table` is the
     /// file's own.
     pub(crate) fn is_shuffle_table(&self, span: TokSpan) -> bool {
-        let next = |i: usize| self.toks.get(span.end as usize + i).map(|t| t.text(self.src));
+        let next = |i: usize| {
+            self.toks
+                .get(span.end as usize + i)
+                .map(|t| t.text(self.src))
+        };
 
         self.table_shuffle
             && self.text_of(span) == "table"

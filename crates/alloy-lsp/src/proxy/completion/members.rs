@@ -153,7 +153,12 @@ impl State {
                 "value": "Puts the items of an array in a random order, in place. The same seed gives the same order on every platform.",
             },
         });
-        set_call(&mut item, "shuffle", "<T>(t: {T}, seed: number?) -> ()", self.snippets);
+        set_call(
+            &mut item,
+            "shuffle",
+            "<T>(t: {T}, seed: number?) -> ()",
+            self.snippets,
+        );
 
         Some(item)
     }

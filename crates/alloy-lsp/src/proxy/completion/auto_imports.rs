@@ -105,20 +105,29 @@ impl State {
     /// package's link file holds nothing else, so without these no name
     /// of a package completes in an import.
     ///
-    /// ponytail: each request parses every open file that writes
-    /// `export {`. Keep the names on the document when a project holds
-    /// enough link files for that to show.
-    fn passed_on_exports(&self) -> Vec<(PathBuf, Vec<imports::Export>)> {
-        self.docs
-            .iter()
-            .filter(|(_, d)| d.source.contains("export {") || d.source.contains("export type {"))
-            .filter_map(|(u, d)| {
-                let path = uri_to_path(u)?;
-                let exports = imports::passed_on(&d.source, &path, 0);
+    /// The walk parses every open file that writes `export {`, 40 ms on
+    /// whrp, and every completion asks for it, so the answer is
+    /// remembered. `State::put_doc` and `State::forget_disk` drop it.
+    fn passed_on_exports(&self) -> PassedOn {
+        if let Some(passed) = self.passed_on.borrow().as_ref() {
+            return Arc::clone(passed);
+        }
 
-                (!exports.is_empty()).then_some((path, exports))
-            })
-            .collect()
+        let passed: PassedOn = Arc::new(
+            self.docs
+                .iter()
+                .filter(|(_, d)| writes_export_list(d))
+                .filter_map(|(u, d)| {
+                    let path = uri_to_path(u)?;
+                    let exports = imports::passed_on(&d.source, &path, 0);
+
+                    (!exports.is_empty()).then_some((path, exports))
+                })
+                .collect(),
+        );
+        *self.passed_on.borrow_mut() = Some(Arc::clone(&passed));
+
+        passed
     }
 
     /// The modules an alias reaches that the workspace walk never
@@ -329,6 +338,19 @@ impl State {
             _ => return,
         };
 
+        // The import lines the rows of the proxy write. Its detail
+        // opens with `auto-import: `, the child's with a capital.
+        let own: HashSet<String> = items
+            .iter()
+            .filter(|item| {
+                item["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.starts_with("auto-import: "))
+            })
+            .filter_map(|item| item.pointer("/additionalTextEdits/0/newText")?.as_str())
+            .map(str::to_string)
+            .collect();
+
         items.retain_mut(|item| {
             // A module under a service the file does not bind yet
             // carries both edits, the `GetService` line and the
@@ -386,26 +408,68 @@ impl State {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            // An Alloy module binds whole under `* as`; a bare name
-            // would read its `export default`. A plain Luau module
-            // returns one value, which is what a bare name takes.
-            let is_alloy = file.extension().is_some_and(|e| e == "aly" || e == "alx");
-            let edit = match is_alloy {
-                true => imports::namespace_import_edit(&source, &spec, &name, quote),
-
-                false => imports::import_edit(
-                    &source,
-                    &spec,
-                    &imports::Export {
-                        name: name.clone(),
-                        is_type: false,
-                        is_default: true,
-                        is_attribute: false,
-                        kind: 9,
-                    },
-                    quote,
-                ),
+            // A plain Luau module returns one value, which is what a
+            // bare name takes. An Alloy module gives that name its
+            // `export default`. With none, the row binds the export of
+            // the module's own name, `world` of `world.aly`, in braces,
+            // and the whole module under `* as` when it has no such
+            // export. The instance path names no extension, so the
+            // documents say which kind the module is: every Alloy row
+            // wrote `import world from`, which binds nothing there.
+            let bare = imports::Export {
+                name: name.clone(),
+                is_type: false,
+                is_default: true,
+                is_attribute: false,
+                kind: 9,
             };
+            let module = ["aly", "alx", "/init.aly", "/init.alx"]
+                .iter()
+                .find_map(|kind| {
+                    let module = match kind.strip_prefix('/') {
+                        Some(init) => file.join(init),
+
+                        None => file.with_extension(kind),
+                    };
+
+                    self.docs.get(&path_to_uri(&module))
+                });
+            // `export default { ... }` declares no name, so the list of
+            // exports does not hold it. The text test keeps the parse
+            // to the modules that can have one.
+            let default = module.is_some_and(|d| {
+                d.exports.iter().any(|e| e.is_default)
+                    || (d.source.contains("export default")
+                        && alloy::modules::exports_default(&d.source))
+            });
+            let named = module
+                .filter(|_| !default)
+                .and_then(|d| d.exports.iter().find(|e| e.name == name && !e.is_type));
+            let edit = match (module, named) {
+                (None, _) => imports::import_edit(&source, &spec, &bare, quote),
+
+                (Some(_), _) if default => imports::import_edit(&source, &spec, &bare, quote),
+
+                (Some(_), Some(export)) => imports::import_edit(&source, &spec, export, quote),
+
+                (Some(_), None) => imports::namespace_import_edit(&source, &spec, &name, quote),
+            };
+
+            // The proxy offers each export by its name too. Its row
+            // writes the same import, and one of the two is enough.
+            if named.is_some() && own.contains(edit["newText"].as_str().unwrap_or_default()) {
+                return false;
+            }
+
+            // The child shows the instance path beside the name, and
+            // the `require` it would write as the documentation. The
+            // row writes an import, so it shows the spec and the line.
+            let line = edit["newText"].as_str().unwrap_or_default().trim_end();
+            item["documentation"] = json!({
+                "kind": "markdown",
+                "value": format!("```alloy\n{line}\n```"),
+            });
+            item["labelDetails"] = json!({ "description": spec });
             item["label"] = json!(name);
             item["detail"] = json!(spec);
             item["insertText"] = json!(name);

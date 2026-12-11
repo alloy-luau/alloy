@@ -4684,3 +4684,83 @@ fn a_type_slot_offers_auto_imports() {
     assert!(found("SysBox").is_some(), "{items:?}");
     assert!(found("sysmake").is_none(), "{items:?}");
 }
+
+/// After `xs:` the child lists no method for an array, a dictionary, a
+/// record, `nil`, and a name it does not know. Its hover of `xs` tells
+/// them apart, so only a table takes the methods of the library, and a
+/// dictionary only the ones that read no item. `world:` on a jecs
+/// world, and `t:` after `local t`, listed `insert` and `sort`.
+#[test]
+fn the_receiver_decides_the_table_methods() {
+    use super::super::completion::{Receiver, hover_type, receiver_end, receiver_id, receiver_of};
+
+    let fenced = |block: &str| format!("```luau\n{block}\n```");
+    let of = |block: &str| receiver_of(hover_type(&fenced(block)), "type List = { number }\n");
+
+    for (block, want) in [
+        ("local xs: {number}", Receiver::Array),
+        ("const xs: {{number}}", Receiver::Array),
+        ("const xs: {  }", Receiver::Array),
+        ("const xs: {(a: number) -> string}", Receiver::Array),
+        // A field hovers as its type alone.
+        ("{Vector3}", Receiver::Array),
+        ("const xs: List", Receiver::Array),
+        ("local d: {\n    [string]: number\n}", Receiver::Dictionary),
+        (
+            "local r: {\n    a: number,\n    b: string\n}",
+            Receiver::Other,
+        ),
+        ("local r: { [string]: number, n: number }", Receiver::Other),
+        ("local o: { @metatable {  }, {  } }", Receiver::Other),
+        ("local t: nil", Receiver::Other),
+        ("local o: {number}?", Receiver::Other),
+        ("local a: any", Receiver::Other),
+        ("const w: World", Receiver::Other),
+        ("type world = *error-type*", Receiver::Other),
+        ("number", Receiver::Other),
+    ] {
+        assert_eq!(of(block), want, "{block}");
+    }
+
+    let src = "local xs = {}\nxs:\nself.items:ins\nf():\nlocal y: \n";
+    let end = |line: usize| {
+        let at: usize = src
+            .lines()
+            .take(line + 1)
+            .map(|l| l.len() + 1)
+            .sum::<usize>()
+            - 1;
+
+        receiver_end(src, at).map(|i| &src[..=i])
+    };
+    assert_eq!(end(1), Some("local xs = {}\nxs"));
+    assert!(end(2).is_some_and(|head| head.ends_with("self.items")));
+    assert_eq!(end(3), None, "a call has no name to hover");
+    assert_eq!(end(4), None, "the `:` of a declaration names a type");
+
+    let (mut st, uri) = one_file(src);
+    st.fflags = alloy::fflags::FFlags::from_json(&json!({
+        "AlloyExperimentalTableStdInheritance": "true"
+    }));
+    let labels = |st: &State| -> Vec<String> {
+        st.table_method_completions(uri, 1, 3, &json!([]))
+            .iter()
+            .map(|item| item["label"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    // No answer from the child yet, and an answer to another question.
+    assert!(labels(&st).is_empty());
+    st.receiver = Some((receiver_id(uri, 9, 9), Receiver::Array));
+    assert!(labels(&st).is_empty());
+
+    st.receiver = Some((receiver_id(uri, 1, 3), Receiver::Other));
+    assert!(labels(&st).is_empty());
+
+    st.receiver = Some((receiver_id(uri, 1, 3), Receiver::Dictionary));
+    assert_eq!(labels(&st), ["clear", "clone", "freeze", "isfrozen"]);
+
+    st.receiver = Some((receiver_id(uri, 1, 3), Receiver::Array));
+    assert_eq!(labels(&st).len(), 12);
+    assert!(labels(&st).iter().any(|l| l == "insert"));
+}

@@ -2266,6 +2266,66 @@ print(last, at, text, copy, hit, ok)
     assert!(bad[0].contains("'number', but got 'string'"), "{}", bad[0]);
 }
 
+/// A world of an ECS, cut down from `jecs.World`: methods by the names
+/// of the `table` library and of the string methods, and a `query` with
+/// eight forms.
+const STORE: &str = r#"type Id<T = any> = { __T: T }
+type Iter<T...> = (query: Query<T...>) -> () -> (Id, T...)
+type CachedIter<T...> = (query: Cached<T...>) -> () -> (Id, T...)
+type Cached<T...> = typeof(setmetatable(
+    {} :: { iter: CachedIter<T...>, sort: (Cached<T...>, (Id, Id) -> boolean) -> Cached<T...>, ids: { Id } },
+    {} :: { __iter: CachedIter<T...> }
+))
+type Query<T...> = typeof(setmetatable(
+    {} :: { iter: Iter<T...>, with: (Query<T...>, ...Id) -> Query<T...>, cached: (Query<T...>) -> Cached<T...>, ids: { Id } },
+    {} :: { __iter: Iter<T...> }
+))
+type Store = {
+    query: ((Store) -> Query<nil>)
+        & (<A>(Store, Id<A>) -> Query<A>)
+        & (<A, B>(Store, Id<A>, Id<B>) -> Query<A, B>)
+        & (<A, B, C>(Store, Id<A>, Id<B>, Id<C>) -> Query<A, B, C>)
+        & (<A, B, C, D>(Store, Id<A>, Id<B>, Id<C>, Id<D>) -> Query<A, B, C, D>)
+        & (<A, B, C, D, E>(Store, Id<A>, Id<B>, Id<C>, Id<D>, Id<E>) -> Query<A, B, C, D, E>)
+        & (<A, B, C, D, E, F>(Store, Id<A>, Id<B>, Id<C>, Id<D>, Id<E>, Id<F>) -> Query<A, B, C, D, E, F>)
+        & (<A, B, C, D, E, F, G>(Store, Id<A>, Id<B>, Id<C>, Id<D>, Id<E>, Id<F>, Id<G>) -> Query<A, B, C, D, E, F, G>),
+    remove: <T, a>(self: Store, id: Id<T>, component: Id<a>) -> (),
+    clear: (self: Store, id: Id) -> (),
+    contains: <T>(self: Store, id: Id<T>) -> boolean,
+}
+"#;
+
+const STORE_FLAGS: &str =
+    "AlloyExperimentalTableStdInheritance = true\nAlloyExperimentalStringMethods = true\n";
+
+/// A receiver that has the method of the call keeps its own type. The
+/// check artifact gave it a copy from a type function, and a method of
+/// the copy takes the original as `self`: on `jecs.World`, `remove`,
+/// `clear`, and `contains` each failed with "Code is too complex".
+#[test]
+fn a_method_by_a_library_name_reads_the_type_of_its_receiver() {
+    let src = format!(
+        "{STORE}local function work(store: Store, id: Id<number>)\n    store:remove(id, id)\n    store:clear(id)\n    local has: boolean = store:contains(id)\n    print(has)\nend\nprint(work)\n"
+    );
+    let Some(bad) = reports_under(&src, "store-methods", STORE_FLAGS) else {
+        return;
+    };
+
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+    // The types of the receiver's own method reach the call.
+    let wrong = format!(
+        "{STORE}local function work(store: Store, id: Id<number>)\n    store:remove(id, 5)\n    local has: string = store:contains(id)\n    print(has)\nend\nprint(work)\n"
+    );
+    let Some(bad) = reports_under(&wrong, "store-methods-bad", STORE_FLAGS) else {
+        return;
+    };
+
+    assert_eq!(bad.len(), 2, "{}", bad.join("\n"));
+    assert!(bad[0].contains("but got 'number'"), "{}", bad[0]);
+    assert!(bad[1].contains("'string', but got 'boolean'"), "{}", bad[1]);
+}
+
 /// The item type of a generator reaches the reader: through
 /// `to_table`, a `for` loop, and a `map`. A declared union takes each
 /// of its members.

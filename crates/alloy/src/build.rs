@@ -1818,27 +1818,31 @@ pub fn dependency_inputs(root: &Path, config: &Config) -> Vec<PathBuf> {
     let input = absolute(&root.join(&config.build.input));
     let mut out: Vec<PathBuf> = Vec::new();
 
-    for path in sources(&input, &written_dirs(root, config)).unwrap_or_default() {
-        let Ok(source) = std::fs::read_to_string(&path) else {
+    // The editor's server calls this two times before it opens a
+    // document, and each call parses every source: 2.8 s a call on the
+    // 1,259 sources of Strata with one thread.
+    let files = sources(&input, &written_dirs(root, config)).unwrap_or_default();
+    let targets = par_map(&files, |path| {
+        std::fs::read_to_string(path)
+            .map(|source| crate::modules::import_targets_for_file(path, &source))
+            .unwrap_or_default()
+    });
+
+    for target in targets.into_iter().flatten() {
+        if target.starts_with(&input) {
             continue;
-        };
+        }
 
-        for target in crate::modules::import_targets_for_file(&path, &source) {
-            if target.starts_with(&input) {
-                continue;
-            }
+        let dep = target
+            .parent()
+            .and_then(Config::find)
+            .and_then(|toml| Some((toml.parent()?.to_path_buf(), Config::load(&toml).ok()?)))
+            .map(|(dep_root, c)| absolute(&dep_root.join(&c.build.input)));
 
-            let dep = target
-                .parent()
-                .and_then(Config::find)
-                .and_then(|toml| Some((toml.parent()?.to_path_buf(), Config::load(&toml).ok()?)))
-                .map(|(dep_root, c)| absolute(&dep_root.join(&c.build.input)));
-
-            if let Some(dep) = dep
-                && !out.contains(&dep)
-            {
-                out.push(dep);
-            }
+        if let Some(dep) = dep
+            && !out.contains(&dep)
+        {
+            out.push(dep);
         }
     }
 
@@ -2223,7 +2227,7 @@ struct Prepared {
 /// slow file holds up one thread. A thread that does not start leaves
 /// its share to the others, so a target with no threads maps on the
 /// caller's own.
-pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();

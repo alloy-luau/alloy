@@ -150,7 +150,8 @@ fn a_table_method_goes_through_the_dispatcher() {
     }
 
     assert!(
-        out.check.contains("__alloy.table_std(xs):insert(3)"),
+        out.check
+            .contains("__alloy.table_std(xs, \"insert\" :: \"insert\"):insert(3)"),
         "{}",
         out.check
     );

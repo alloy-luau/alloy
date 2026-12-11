@@ -35,6 +35,10 @@ pub struct Server {
     /// The same table as `State::reads`, reached without the state
     /// lock: every thread that compiles reads the disk through it.
     pub(crate) reads: Arc<alloy::modules::Reads>,
+    /// The document messages that wait for the end of a pass over the
+    /// workspace, in order, and `None` when no pass holds them. See
+    /// `hold_documents`.
+    pub(crate) held: Mutex<Option<Vec<Value>>>,
 }
 
 impl Server {
@@ -62,6 +66,7 @@ impl Server {
             stopping: std::sync::atomic::AtomicBool::new(false),
             edited: Mutex::new(HashMap::new()),
             reads,
+            held: Mutex::new(None),
         }
     }
 
@@ -77,7 +82,66 @@ impl Server {
         alloy::modules::with_reads(&self.reads, f)
     }
 
+    /*
+    Holds each document message for the child until `release_documents`.
+
+    A pass over the workspace writes the shadows into the mirror, and a
+    document the child checks before the last one is there reads each
+    import of a missing shadow as an unknown module. The editor showed
+    those reports, 12 of them in a 48-line file of whrp, until the pass
+    ended. The child then checked the document a second time. Its own
+    start takes longer than the pass on whrp, so the wait costs nothing
+    there.
+    */
+    pub(crate) fn hold_documents(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).passing = true;
+        self.held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Vec::new);
+    }
+
+    /// Gives the child what `hold_documents` held, in order. It hears
+    /// first of the shadows the pass wrote: it keeps what it read of a
+    /// file until it hears the file changed.
+    pub(crate) fn release_documents(&self) {
+        let filed = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.passing = false;
+
+            std::mem::take(&mut st.filed)
+        };
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+
+        if !filed.is_empty() {
+            self.write_child(&files_changed(&filed));
+        }
+
+        for message in held.take().into_iter().flatten() {
+            self.write_child(&message);
+        }
+    }
+
     pub(crate) fn to_child(&self, message: &Value) {
+        let of_document = message
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.starts_with("textDocument/") || m == "$/cancelRequest");
+
+        if of_document {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+
+            if let Some(held) = held.as_mut() {
+                held.push(message.clone());
+
+                return;
+            }
+        }
+
+        self.write_child(message);
+    }
+
+    fn write_child(&self, message: &Value) {
         // The document and its version say which shadow the child took,
         // and the child keeps no answer for a change it did not take.
         if log::level() >= log::Level::Trace {
@@ -103,6 +167,18 @@ impl Server {
         if let Err(e) = crate::rpc::write_message(&mut *w, message) {
             log::error(&format!("write to child failed: {e}"));
         }
+    }
+
+    /// Drops what the server read of the disk outside the state: a
+    /// file came, went, or changed.
+    pub(crate) fn forget_reads(&self) {
+        self.reads.clear();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .passed_on
+            .borrow_mut()
+            .take();
     }
 
     pub(crate) fn to_client(&self, message: &Value) {
@@ -227,7 +303,7 @@ impl Server {
                 // The child reads its own shape from here, and asks for
                 // it over `workspace/configuration`, which the proxy
                 // answers: the editor need not support that request.
-                let child_settings = st.settings.clone();
+                let child_settings = st.child_settings();
                 drop(st);
 
                 if let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) {
@@ -298,6 +374,11 @@ impl Server {
                 let files = self.open_mirror();
                 self.write_project_sourcemap();
 
+                // A document the editor opens from here on would meet
+                // a mirror with no shadows, so the child gets it when
+                // the pass ends.
+                self.hold_documents();
+
                 // The shadows compile every file of the project. On
                 // this thread they would hold the editor's first
                 // `didOpen`, and every request after it, until the
@@ -349,6 +430,7 @@ impl Server {
 
             Some("workspace/didChangeConfiguration") => {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let before = st.child_settings();
 
                 if let Some(settings) = message.pointer("/params/settings") {
                     st.editor = settings::editor(settings, st.editor);
@@ -360,8 +442,16 @@ impl Server {
                 let mounts = mount_alias_settings(st.root.as_deref());
                 settings::merge(&mut st.settings, &mounts);
 
-                let child_settings = st.settings.clone();
+                let child_settings = st.child_settings();
                 drop(st);
+
+                // The child sets its workspace up again for each of
+                // these, 2.7 s on whrp, with the same settings too.
+                // VS Code sent seven in the 20 s after one restart.
+                if child_settings == before {
+                    return true;
+                }
+
                 self.to_child(&json!({
                     "jsonrpc": "2.0",
                     "method": "workspace/didChangeConfiguration",
@@ -425,11 +515,26 @@ impl Server {
                 let uri = text_document_uri(&message).unwrap_or_default();
 
                 if is_alloy_uri(&uri) {
-                    // The shadow stays open so other files still resolve
-                    // it; its text goes back to the disk version.
+                    // The shadow stays a file of the mirror, so other
+                    // files still resolve it; its text goes back to the
+                    // disk version. The child holds it open no longer.
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.editor_open.remove(&uri);
+                    let closed = st.child_open.remove(&uri).then(|| st.child_uri(&uri));
+
+                    if closed.is_some() {
+                        st.child_diagnostics.remove(&uri);
+                    }
+
                     drop(st);
+
+                    if let Some(shadow) = closed {
+                        self.to_child(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "textDocument/didClose",
+                            "params": { "textDocument": { "uri": shadow } }
+                        }));
+                    }
 
                     match uri_to_path(&uri).and_then(|p| std::fs::read_to_string(p).ok()) {
                         Some(text) => self.change_doc(&uri, 0, &[json!({ "text": text })]),
@@ -443,7 +548,9 @@ impl Server {
 
                     if let Some(path) = uri_to_path(&uri) {
                         match std::fs::read_to_string(&path) {
-                            Ok(text) => st.write_mirror(&path, &text),
+                            Ok(text) => {
+                                st.write_mirror(&path, &text);
+                            }
 
                             Err(_) => st.remove_mirror(&path),
                         }
@@ -457,7 +564,7 @@ impl Server {
             Some("textDocument/didSave") => {
                 let uri = text_document_uri(&message).unwrap_or_default();
                 // The file on disk moved, and the import passes read it.
-                self.reads.clear();
+                self.forget_reads();
 
                 if is_alloy_uri(&uri)
                     && let Some(params) = message.get_mut("params").and_then(Value::as_object_mut)
@@ -491,11 +598,16 @@ impl Server {
                     };
 
                     for doc in recut {
-                        self.resend_doc(&doc);
+                        self.resend_doc(&doc, true);
                         self.publish(&doc);
                     }
 
-                    self.refresh_importers(&[path]);
+                    // Off this thread: the pass compiles each importer,
+                    // 0.6 s for a module of whrp that 17 files import,
+                    // and the editor sends the file event for the save
+                    // next, which asked for the same pass again. Every
+                    // request waited 1.9 s behind the two.
+                    self.schedule_import_refresh(path);
                 }
             }
 
@@ -509,7 +621,7 @@ impl Server {
                 // A file came, went, or changed on disk, and a resolve
                 // or an import pass may have read it.
                 if !changes.is_empty() {
-                    self.reads.clear();
+                    self.forget_reads();
                 }
 
                 // The child re-reads a `.luau` it hears about; a data
@@ -558,7 +670,9 @@ impl Server {
                             match (kind, std::fs::read_to_string(&path)) {
                                 (3, _) | (_, Err(_)) => st.remove_mirror(&path),
 
-                                (_, Ok(text)) => st.write_mirror(&path, &text),
+                                (_, Ok(text)) => {
+                                    st.write_mirror(&path, &text);
+                                }
                             }
 
                             if let Some(module) = data_module_of(&path) {
@@ -596,7 +710,7 @@ impl Server {
                         // change is what moved.
                         _ => {
                             if let Some(path) = uri_to_path(&uri) {
-                                self.refresh_importers(&[path]);
+                                self.schedule_import_refresh(path);
                             }
                         }
                     }
@@ -639,7 +753,7 @@ impl Server {
                         .collect();
 
                     for uri in open {
-                        self.resend_doc(&uri);
+                        self.resend_doc(&uri, true);
                         self.publish(&uri);
                     }
                 }
@@ -740,6 +854,10 @@ impl Server {
 
             Some(m @ ("textDocument/hover" | "textDocument/completion")) => {
                 let uri = text_document_uri(&message).unwrap_or_default();
+
+                if m == "textDocument/completion" {
+                    self.ask_receiver(&uri, &message);
+                }
 
                 // An ingot's hover comes first: a class in a `.alx` string
                 // is the ingot's, not the markup's. Its completion items
@@ -1182,6 +1300,50 @@ impl Server {
 
     /// Maps a request about an Alloy document into its shadow and
     /// forwards it, remembering what it was about.
+    /// Asks the child what the value before a `:` is, ahead of the
+    /// completion there. The child lists no method for an array, a
+    /// dictionary, `nil`, and a name it does not know alike, and only
+    /// the first two take a method of the `table` library. It answers
+    /// in order, so `child_response` holds the answer when the
+    /// completion comes back.
+    fn ask_receiver(&self, uri: &str, message: &Value) {
+        let Some((line, character)) = position_of_message(message) else {
+            return;
+        };
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        if !st.flag_on(uri, &alloy::fflags::TABLE_STD_INHERITANCE) {
+            return;
+        }
+
+        let Some(doc) = st.docs.get(uri) else {
+            return;
+        };
+        let Some(end) = offset_of(&doc.source, line, character)
+            .and_then(|at| completion::receiver_end(&doc.source, at))
+        else {
+            return;
+        };
+        let (l, c) = position_of(&doc.source, end);
+        let mut ask = json!({
+            "jsonrpc": "2.0",
+            "id": completion::receiver_id(uri, line, character),
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": l, "character": c },
+            },
+        });
+
+        if let Some(params) = ask.get_mut("params") {
+            map_into_shadow(params, doc);
+        }
+
+        map_uris_into_mirror(&mut ask, &st);
+        drop(st);
+        self.to_child(&ask);
+    }
+
     pub(crate) fn forward_request(&self, message: Value, method: Option<&str>) {
         self.forward_request_with(message, method, None, None);
     }
@@ -1531,8 +1693,7 @@ impl Server {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .settings
-                    .clone();
+                    .child_settings();
                 let result: Vec<Value> = (0..count).map(|_| settings.clone()).collect();
 
                 if let Some(id) = message.get("id") {
@@ -1594,6 +1755,28 @@ impl Server {
     pub(crate) fn child_response(&self, mut message: Value) {
         let key = message.get("id").map(id_key);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        // The answer to `ask_receiver`: no editor asked for it.
+        if let Some(id) = message.get("id").and_then(Value::as_str)
+            && id.starts_with("alloy:receiver:")
+        {
+            // The id ends in the URI of the document that asked.
+            let source = id
+                .splitn(5, ':')
+                .last()
+                .and_then(|uri| st.docs.get(uri))
+                .map_or("", |doc| doc.source.as_str());
+            let receiver = message
+                .pointer("/result/contents/value")
+                .and_then(Value::as_str)
+                .map_or(completion::Receiver::Other, |hover| {
+                    completion::receiver_of(completion::hover_type(hover), source)
+                });
+            st.receiver = Some((id.to_string(), receiver));
+
+            return;
+        }
+
         let pending = key.as_ref().and_then(|k| st.pending.remove(k));
         let is_init = key.is_some() && key == st.initialize_id;
 

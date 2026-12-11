@@ -267,7 +267,7 @@ const STRING_STD: &str = "{ contains: (any, string) -> boolean, ends_with: (any,
 /// that gives a table the `table` library waits for the generic, so
 /// the checker finds no method.
 fn open_table_method(message: &str) -> Option<String> {
-    const OPENER: &str = "Type '__table_std<";
+    const OPENER: &str = "Type 'index<{ lib: __table_std<";
 
     let at = message.find(OPENER)?;
     let key = message[at..]
@@ -554,7 +554,9 @@ mod tests {
     #[test]
     fn a_table_method_on_an_open_generic_names_the_library() {
         assert_eq!(
-            friendly_text("TypeError: Type '__table_std<{T}>' does not have key 'insert'"),
+            friendly_text(
+                "TypeError: Type 'index<{ lib: __table_std<{T}>, own: {T} }, __table_kind<{T}, \"insert\">>' does not have key 'insert'"
+            ),
             "TypeError: the checker gives a table no `insert` method while its type holds an open generic; write `table.insert(...)` here"
         );
     }

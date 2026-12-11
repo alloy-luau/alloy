@@ -25,6 +25,14 @@ pub(crate) type Project = std::sync::Arc<(PathBuf, Config)>;
 /// `alloy::build::type_cycle_cuts`.
 pub(crate) type TypeCuts = HashMap<PathBuf, Vec<String>>;
 
+/// The names each module passes on with `export { a } from "./x"`.
+pub(crate) type PassedOn = Arc<Vec<(PathBuf, Vec<imports::Export>)>>;
+
+/// Whether a document may pass a name on: it writes an export list.
+pub(crate) fn writes_export_list(doc: &Doc) -> bool {
+    doc.source.contains("export {") || doc.source.contains("export type {")
+}
+
 /// A question the server asked the editor.
 pub(crate) enum Asked {
     /// Apply this workspace edit if the answer is the update action.
@@ -41,11 +49,36 @@ pub(crate) struct State {
     pub(crate) shadows: HashMap<String, String>,
     /// Source URIs the editor holds open; the rest mirror the disk.
     pub(crate) editor_open: HashSet<String>,
+    /// Source URIs whose shadow the child holds as an open document.
+    /// The child checks an open document, and each open document that
+    /// requires it, after every change. A shadow it does not hold is a
+    /// file of the mirror, which it reads when a require names it.
+    pub(crate) child_open: HashSet<String>,
+    /// What `passed_on_exports` last answered. A passed-on name reads
+    /// its kind from the module it comes from, so a document with
+    /// another export list, or with an export list of its own, drops
+    /// the answer, and so does a change on the disk.
+    pub(crate) passed_on: std::cell::RefCell<Option<PassedOn>>,
+    /// Whether a pass over the workspace is due or under way. The
+    /// shadows it writes go to `filed`.
+    pub(crate) passing: bool,
+    /// The shadows a pass wrote that the child does not hold open. The
+    /// child hears of them in one message when the pass ends: it
+    /// starts a progress report for each message of this kind, and 133
+    /// of them cost 1.6 s on whrp.
+    pub(crate) filed: Vec<String>,
     pub(crate) pending: HashMap<String, Pending>,
     /// The id of the `initialize` request, whose result is edited.
     pub(crate) initialize_id: Option<String>,
     /// Latest child diagnostics per source URI, already mapped.
     pub(crate) child_diagnostics: HashMap<String, Vec<Value>>,
+    /// Per module, a hash of its text on disk and in its document when
+    /// its importers last compiled (`refresh_importers`).
+    pub(crate) read_by_importers: HashMap<PathBuf, u64>,
+    /// What the child last said the value before a `:` is, under the
+    /// id of the question (`completion::receiver_id`). The answer comes
+    /// before the answer to the completion that asked.
+    pub(crate) receiver: Option<(String, completion::Receiver)>,
     /// The set last published per source URI. A pass over the
     /// workspace opens every file, the editor opens it again, and the
     /// child answers each time: the same set again teaches the editor
@@ -171,11 +204,106 @@ impl State {
             .map(|(s, _)| (path_to_uri(&s.source), s.first_line))
     }
 
+    /// Puts a document in the place of the one `uri` had.
+    pub(crate) fn put_doc(&mut self, uri: &str, doc: Doc) {
+        let moved = self
+            .docs
+            .get(uri)
+            .is_none_or(|old| old.exports != doc.exports || writes_export_list(old));
+
+        if moved || writes_export_list(&doc) {
+            self.passed_on.borrow_mut().take();
+        }
+
+        self.docs.insert(uri.to_string(), doc);
+    }
+
+    /// The settings the child gets, with two of its own passes off.
+    ///
+    /// `includeDependents`: after each change the child checks every
+    /// file that requires the changed one, whether a document of it is
+    /// open or not. That was 17 files a keystroke in a module of whrp,
+    /// 1 s to 3 s each time. `refresh_importers` sends the open
+    /// documents again once the typing stops.
+    ///
+    /// `workspace`: with it the child waits for the editor to pull each
+    /// report, which the proxy never asks for, so no file got a report
+    /// from the child at all.
+    pub(crate) fn child_settings(&self) -> Value {
+        let mut settings = self.settings.clone();
+        settings::merge(
+            &mut settings,
+            &json!({ "diagnostics": { "includeDependents": false, "workspace": false } }),
+        );
+
+        settings
+    }
+
+    /// The message that gives the child the fresh shadow of `uri`. A
+    /// shadow the child holds open takes a change. One the editor holds
+    /// opens in the child. Any other is a file of the mirror: the child
+    /// hears that the file changed, when `wrote` says it did, and reads
+    /// it when a require names it.
+    pub(crate) fn child_message(
+        &mut self,
+        uri: &str,
+        version: i64,
+        text: &str,
+        wrote: bool,
+    ) -> Option<Value> {
+        if !child_sees(uri) {
+            return None;
+        }
+
+        let shadow = self.child_uri(uri);
+
+        if self.child_open.contains(uri) {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": shadow, "version": version },
+                    "contentChanges": [{ "text": text }]
+                }
+            }));
+        }
+
+        if self.editor_open.contains(uri) {
+            self.child_open.insert(uri.to_string());
+
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": shadow,
+                        "languageId": "luau",
+                        "version": version,
+                        "text": text
+                    }
+                }
+            }));
+        }
+
+        if !wrote {
+            return None;
+        }
+
+        if self.passing {
+            self.filed.push(shadow);
+
+            return None;
+        }
+
+        Some(files_changed(&[shadow]))
+    }
+
     /// Drops what the state remembers of the disk. A pass over the
     /// workspace calls it first, so a changed `alloy.toml` or a new
     /// file reaches the next compile.
     pub(crate) fn forget_disk(&self) {
         self.reads.clear();
+        self.passed_on.borrow_mut().take();
         self.configs.borrow_mut().clear();
         self.aliases.borrow_mut().clear();
         self.luau_configs.borrow_mut().clear();
@@ -847,4 +975,19 @@ pub(crate) fn first_of_each_hashed<'a, T: std::hash::Hash + Eq + Clone + 'a>(
     let mut seen = HashSet::new();
 
     items.filter(|i| seen.insert(*i)).cloned().collect()
+}
+
+/// The message that tells the child these files of the mirror changed.
+/// It reads each one again when a require next names it.
+pub(crate) fn files_changed(shadows: &[String]) -> Value {
+    let changes: Vec<Value> = shadows
+        .iter()
+        .map(|uri| json!({ "uri": uri, "type": 2 }))
+        .collect();
+
+    json!({
+        "jsonrpc": "2.0",
+        "method": "workspace/didChangeWatchedFiles",
+        "params": { "changes": changes }
+    })
 }

@@ -4801,6 +4801,15 @@ fn the_receiver_decides_the_table_methods() {
     st.receiver = Some((receiver_id(uri, 1, 3), Receiver::Array));
     assert_eq!(labels(&st).len(), 12);
     assert!(labels(&st).iter().any(|l| l == "insert"));
+
+    // `shuffle` needs its own flag too, and an array.
+    st.fflags = alloy::fflags::FFlags::from_json(&json!({
+        "AlloyExperimentalTableStdInheritance": "true",
+        "AlloyExperimentalTableShuffle": "true"
+    }));
+    assert_eq!(labels(&st).last().map(String::as_str), Some("shuffle"));
+    st.receiver = Some((receiver_id(uri, 1, 3), Receiver::Dictionary));
+    assert!(!labels(&st).iter().any(|l| l == "shuffle"));
 }
 
 /// The member column under a contract with a `where` reads the set the

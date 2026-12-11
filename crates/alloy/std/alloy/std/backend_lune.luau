@@ -106,7 +106,12 @@ end
 
 function backend.cwd(): string
 	local cwd: string = process.cwd
-	return if #cwd > 1 then (string.gsub(cwd, "[/\\]$", "")) else cwd
+	-- Lune ends the path with a separator. `/` and `C:\` keep theirs:
+	-- `C:` alone names the current folder of the drive.
+	if #cwd == 1 or string.match(cwd, "^%a:[/\\]$") then
+		return cwd
+	end
+	return (string.gsub(cwd, "[/\\]$", ""))
 end
 
 function backend.exit(code: number): never

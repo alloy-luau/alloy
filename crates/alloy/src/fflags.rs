@@ -68,7 +68,7 @@ pub const STRING_METHODS: Flag = Flag {
 
 pub const TABLE_SHUFFLE: Flag = Flag {
     name: "AlloyExperimentalTableShuffle",
-    doc: "`table.shuffle(t)` puts the items of an array in a random order, in place. `table.shuffle(t, seed)` gives the same order for the same seed, on every platform. A local named `table` keeps its own `shuffle`.",
+    doc: "`table.shuffle(t)` puts the items of an array in a random order, in place. `table.shuffle(t, seed)` gives the same order for the same seed, on every platform. A local named `table` keeps its own `shuffle`. With `AlloyExperimentalTableStdInheritance` on, `t:shuffle()` is the method form.",
 };
 
 pub const CONDITIONAL_CONTRACTS_SYNTAX: Flag = Flag {

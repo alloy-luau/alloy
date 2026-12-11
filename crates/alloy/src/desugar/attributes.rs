@@ -2263,8 +2263,10 @@ impl<'s> Desugar<'s> {
     }
 
     /// Whether `name` is a method the `table` library gives a table.
+    /// `shuffle` is one when `AlloyExperimentalTableShuffle` is on too.
     pub(crate) fn is_table_method(&self, name: &str) -> bool {
-        self.table_std && TABLE_METHODS.contains(&name)
+        self.table_std
+            && (TABLE_METHODS.contains(&name) || (self.table_shuffle && name == "shuffle"))
     }
 
     /// The std function that types the receiver of a call by `name` in

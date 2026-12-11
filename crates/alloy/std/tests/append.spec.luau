@@ -51,6 +51,15 @@ describe("table_call", function()
 		expect(alloy.table_call(xs, "find", 2)).toBe(2)
 	end)
 
+	it("gives a plain table the std's shuffle", function()
+		local a = { 1, 2, 3, 4, 5, 6, 7, 8 }
+		local b = table.clone(a)
+		alloy.table_call(a, "shuffle", 42)
+		alloy.shuffle(b, 42)
+		expect(a).toEqual(b)
+		expect(a[1] == 1 and a[2] == 2 and a[3] == 3).toBe(false)
+	end)
+
 	it("calls the method the value has first", function()
 		local xs = alloy.Array.from({ 1, 2, 3 })
 		-- `Array.find` takes a test, `table.find` a value.

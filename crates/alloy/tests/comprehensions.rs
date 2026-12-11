@@ -192,6 +192,36 @@ fn table_shuffle_goes_to_the_std() {
     assert!(off.ship.contains("\ntable.shuffle(xs)\n"), "{}", off.ship);
 }
 
+/// `xs:shuffle()` is a method when the flag of the table methods is on
+/// too. With one flag alone the call stays as written.
+#[test]
+fn shuffle_is_a_table_method_under_both_flags() {
+    const SHUFFLE: &str = "AlloyExperimentalTableShuffle = true\n";
+    const METHODS: &str = "AlloyExperimentalTableStdInheritance = true\n";
+    let src = "local xs = { 1, 2, 3 }\nxs:shuffle()\nxs:shuffle(7)\n";
+    let out = compiled_with(src, &format!("{SHUFFLE}{METHODS}"));
+    assert_eq!(messages(&out), [] as [&str; 0]);
+
+    for want in [
+        "__alloy.table_call(xs, \"shuffle\")",
+        "__alloy.table_call(xs, \"shuffle\", 7)",
+    ] {
+        assert!(out.ship.contains(want), "{want}\n{}", out.ship);
+    }
+
+    assert!(
+        out.check
+            .contains("__alloy.table_std(xs, \"shuffle\" :: \"shuffle\"):shuffle(7)"),
+        "{}",
+        out.check
+    );
+
+    for one in [SHUFFLE, METHODS] {
+        let out = compiled_with(src, one);
+        assert!(out.ship.contains("\nxs:shuffle()\n"), "{}", out.ship);
+    }
+}
+
 /// A new function of a std module compiles. A local of the same name
 /// is not the std module.
 #[test]

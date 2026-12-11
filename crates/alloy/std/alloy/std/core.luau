@@ -3393,6 +3393,9 @@ type function __table_std(T: type)
 		unpack = types.newfunction({ head = { types.any, opt(types.number), opt(types.number) } }, { tail = V }),
 		move = fn({ types.number, types.number, types.number, opt(T) }, { T }),
 		maxn = fn({}, { types.number }),
+		-- The compiler wraps a `t:shuffle()` receiver only under the
+		-- flag of `table.shuffle`.
+		shuffle = fn({ opt(types.number) }, {}),
 	}
 	local out = types.copy(T)
 	for name, f in lib do
@@ -3501,7 +3504,9 @@ function alloy.table_call(receiver: any, name: string, ...: any): ...any
 		return (own :: any)(receiver, ...)
 	end
 	local lib: any = if type(receiver) == "string" then text else table
-	return lib[name](receiver, ...)
+	-- Luau's `table` has no `shuffle`. The std has it.
+	local f = lib[name] or (name == "shuffle" and alloy.shuffle)
+	return f(receiver, ...)
 end
 
 -- A seed needs a generator of the std's own: `Random` is Roblox alone,

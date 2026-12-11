@@ -91,9 +91,11 @@ impl State {
             _ => return Vec::new(),
         };
         let snippets = self.snippets;
+        let shuffle = table && self.flag_on(uri, &alloy::fflags::TABLE_SHUFFLE);
 
         methods
             .iter()
+            .chain(shuffle.then_some(&SHUFFLE_METHOD))
             .filter(|(label, _, _)| !taken.iter().any(|t| t == label))
             // `insert` and `sort` read the items of an array. A
             // dictionary has none.
@@ -185,6 +187,12 @@ impl State {
         let find = |list: &'static [(&str, &str, &str)]| list.iter().find(|m| m.0 == word);
         let (table, (label, signature, about)) = match find(TABLE_METHODS) {
             Some(m) => (true, m),
+
+            None if word == SHUFFLE_METHOD.0
+                && self.flag_on(uri, &alloy::fflags::TABLE_SHUFFLE) =>
+            {
+                (true, &SHUFFLE_METHOD)
+            }
 
             None => (false, find(STRING_METHODS)?),
         };
@@ -1550,6 +1558,15 @@ fn string_receiver(source: &str, offset: usize, taken: &[String]) -> bool {
             .iter()
             .all(|m| taken.iter().any(|t| t == m))
 }
+
+/// `t:shuffle()`, which an array has when `AlloyExperimentalTableShuffle`
+/// is on too. Luau's `table` has no such function, so the name stays
+/// out of `TABLE_METHODS`.
+const SHUFFLE_METHOD: (&str, &str, &str) = (
+    "shuffle",
+    "(seed: number?)",
+    "Puts the items in a random order, in place. The same seed gives the same order on every platform.",
+);
 
 /// The methods of the `table` library that read no item: a dictionary
 /// takes them too.

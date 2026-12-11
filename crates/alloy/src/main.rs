@@ -6,15 +6,11 @@ mod art;
 mod cli;
 mod help;
 mod highlight;
+mod lsp;
 mod self_code;
 mod ui;
 
 use ui::Painter;
-
-/// The version of this binary, for `alloy self update`.
-pub fn alloy_version() -> &'static str {
-    alloy::VERSION
-}
 
 /// A wrong invocation points at the help screen and fails.
 pub(crate) fn usage() -> ExitCode {
@@ -108,12 +104,16 @@ fn run() -> ExitCode {
 
         Some("mcp") => cli::mcp::run(),
 
+        Some("lsp") if wants_help(&args) => command_help(help::LSP_TEXT),
+
+        Some("lsp") => lsp::run(&args[1..]),
+
         Some("migrate") if wants_help(&args) => command_help(help::MIGRATE_TEXT),
 
         Some("migrate") => cli::migrate::migrate(&args[1..]),
 
-        // Before the dispatcher: `alloy self uninstall --help` must
-        // print the usage, not remove the install.
+        // Before the dispatcher: `alloy self code --help` must print
+        // the usage, not edit the editor settings.
         Some("self") if wants_help(&args) => command_help(help::SELF_TEXT),
 
         Some("self") => cli::self_cmd::run(&args[1..]),

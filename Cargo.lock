@@ -37,15 +37,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "alloy-luau-lsp"
-version = "0.2.1"
-dependencies = [
- "alloy-luau",
- "alloy-syntax",
- "serde_json",
-]
-
-[[package]]
 name = "alloy-luaux"
 version = "0.2.1"
 dependencies = [

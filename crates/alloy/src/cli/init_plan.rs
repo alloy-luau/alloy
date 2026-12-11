@@ -304,8 +304,7 @@ pub(crate) fn temper() -> Preset {
     Preset::built_in("temper", "balanced; what alloy init writes", TEMPER)
 }
 
-/// The directory of the author's own presets: `~/.alloy/presets`,
-/// beside the toolchain `alloy self install` writes.
+/// The directory of the author's own presets: `~/.alloy/presets`.
 pub(crate) fn user_preset_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".alloy").join("presets"))
 }

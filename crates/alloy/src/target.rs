@@ -5,8 +5,8 @@
 //! `unknown` of a triple is its vendor field, which Linux leaves
 //! empty, and a reader on a downloads page has no use for it.
 //!
-//! The toolchain and the ingot fetcher both read this, so an ingot
-//! author names an asset the way `alloy self update` looks for one.
+//! The release workflow and the ingot fetcher both use these names, so
+//! an ingot author names an asset the way an Alloy release names its zip.
 
 /// The release name for an arch and an OS, as `std::env::consts`
 /// spells them. The pair is an argument so a test can ask for a

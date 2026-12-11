@@ -135,14 +135,7 @@ fn flags_of(command: &str) -> Option<Vec<&'static str>> {
             "--guide",
         ],
         "mcp" => vec![],
-        "self" => vec![
-            "--dir",
-            "--version",
-            "--dry-run",
-            "--prerelease",
-            "--beta",
-            "--rc",
-        ],
+        "self" => vec!["--dir", "--dry-run"],
         "ingot" => vec!["--lint", "--output", "--format", "--hover", "--complete"],
 
         _ => return None,

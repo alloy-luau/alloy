@@ -1,9 +1,9 @@
-# Releases Alloy on a tag like v1.2.3: two zips per platform, one per
-# binary, a GitHub release that carries them, and the crates on
-# crates.io. The job fails when the tag and the crate versions differ.
+# Releases Alloy on a tag like v1.2.3: one zip per platform, a GitHub
+# release that carries them, and the crates on crates.io. The job fails
+# when the tag and the crate versions differ.
 #
-# Each zip holds its binary at the root, so `alloy self update` unpacks
-# it and finds the executable with no folder to strip.
+# Each zip holds the binary at the root, so a tool manager such as
+# Rokit or Ember finds the executable with no folder to strip.
 #
 # The crates.io publish needs the repository secret CARGO_REGISTRY_TOKEN,
 # an API token from https://crates.io/settings/tokens with publish scope.
@@ -44,7 +44,7 @@ jobs:
           else
             version="${GITHUB_REF_NAME#v}"
           fi
-          for crate in alloy-syntax luaux alloy-ingot alloy alloy-lsp alloy-web; do
+          for crate in alloy-syntax luaux alloy-ingot alloy alloy-web; do
             found=$(grep -m1 '^version' "crates/$crate/Cargo.toml" | sed 's/.*"\(.*\)".*/\1/')
             if [ "$found" != "$version" ]; then
               echo "the release is $version but crates/$crate/Cargo.toml says $found"
@@ -63,8 +63,8 @@ jobs:
         # `target` is what cargo builds. `label` is what the zip is
         # called: a reader on the downloads page has no use for the
         # vendor field of a triple, which Linux leaves as `unknown`.
-        # `alloy::target::label_for` maps a machine to the same name, so
-        # `alloy self update` looks for the file this builds.
+        # `alloy::target::label_for` maps a machine to the same name,
+        # and an ingot names its release asset with it.
         #
         # The Linux targets build with cargo-zigbuild against glibc 2.17
         # (`zig`). A plain build on the runner links its own glibc, 2.39
@@ -105,28 +105,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/zig"
           "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.24.0 ziglang==0.17.0
           echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
-      - name: Build both binaries
+      - name: Build the binary
         if: ${{ !matrix.zig }}
-        run: cargo build --release --locked -p alloy-luau -p alloy-luau-lsp --target ${{ matrix.target }}
-      - name: Build both binaries (zig, old glibc)
+        run: cargo build --release --locked -p alloy-luau --target ${{ matrix.target }}
+      - name: Build the binary (zig, old glibc)
         if: matrix.zig
         # The output still goes to target/<target>/release: zigbuild
         # drops the glibc version from the folder name.
-        run: cargo zigbuild --release --locked -p alloy-luau -p alloy-luau-lsp --target ${{ matrix.zig }}
-      - name: Check the glibc the binaries need
+        run: cargo zigbuild --release --locked -p alloy-luau --target ${{ matrix.zig }}
+      - name: Check the glibc the binary needs
         if: matrix.zig
         run: |
-          for bin in alloy alloy-lsp; do
-            path="target/${{ matrix.target }}/release/$bin"
-            need=$(objdump -T "$path" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
-            echo "$bin needs $need"
-            # Above 2.17 means the build linked the runner's glibc.
-            if [ "$(printf '%s\nGLIBC_2.17\n' "$need" | sort -V | tail -1)" != "GLIBC_2.17" ]; then
-              echo "::error::$bin needs $need, newer than GLIBC_2.17"
-              exit 1
-            fi
-            "$path" --version
-          done
+          path="target/${{ matrix.target }}/release/alloy"
+          need=$(objdump -T "$path" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "alloy needs $need"
+          # Above 2.17 means the build linked the runner's glibc.
+          if [ "$(printf '%s\nGLIBC_2.17\n' "$need" | sort -V | tail -1)" != "GLIBC_2.17" ]; then
+            echo "::error::alloy needs $need, newer than GLIBC_2.17"
+            exit 1
+          fi
+          "$path" --version
       - name: Package (unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -140,7 +138,6 @@ jobs:
           docs=(README.md)
           if [ -f LICENSE ]; then docs+=(LICENSE); fi
           zip -qj "dist/alloy-$version-$label.zip" "$bin/alloy" "${docs[@]}"
-          zip -qj "dist/alloy-lsp-$version-$label.zip" "$bin/alloy-lsp"
       - name: Package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -154,7 +151,6 @@ jobs:
           $docs = @("README.md")
           if (Test-Path LICENSE) { $docs += "LICENSE" }
           Compress-Archive -Path (@("$bin/alloy.exe") + $docs) -DestinationPath "dist/alloy-$version-$label.zip"
-          Compress-Archive -Path "$bin/alloy-lsp.exe" -DestinationPath "dist/alloy-lsp-$version-$label.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.label }}
@@ -178,8 +174,7 @@ jobs:
           # The title is the tag: a reader scanning the releases page
           # matches it against the tag they install by.
           # A version with a suffix, `v0.2.0-rc`, is a prerelease.
-          # GitHub then keeps it out of `latest`, so `alloy self update`
-          # stays on the last release and `--prerelease` asks for it.
+          # GitHub then keeps it out of `latest`.
           kind=""
           case "$GITHUB_REF_NAME" in
             *-*) kind="--prerelease" ;;
@@ -188,7 +183,7 @@ jobs:
             --title "$GITHUB_REF_NAME" \
             --generate-notes \
             $kind \
-            dist/*.zip tool.toml
+            dist/*.zip
 
   publish:
     name: Publish to crates.io
@@ -209,10 +204,9 @@ jobs:
           # The order is the dependency order: a crate goes up after
           # every crate it names. `alloy-web` sets `publish = false` on
           # purpose, so it stays out. The GitHub release above carries
-          # every binary, and `alloy self install` reads it, so the
-          # toolchain reaches users either way.
+          # the binary, so the toolchain reaches users either way.
           version="${{ needs.meta.outputs.version }}"
-          for package in alloy-syntax alloy-luaux alloy-ingot alloy-luau alloy-luau-lsp; do
+          for package in alloy-syntax alloy-luaux alloy-ingot alloy-luau; do
             # crates.io refuses a request with no User-Agent, so the
             # check needs one or it never finds anything and the
             # publish below fails on a version that is already up.

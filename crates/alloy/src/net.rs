@@ -1,5 +1,4 @@
-//! The one place Alloy reaches the network: `alloy self update` and the
-//! ingot store.
+//! The one place Alloy reaches the network: the ingot store.
 //!
 //! No HTTP client is linked in. A tool the machine already carries does
 //! the fetch: curl, then wget, then PowerShell's `Invoke-WebRequest`,

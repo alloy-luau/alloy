@@ -5,6 +5,7 @@ mod diagnostics;
 mod documents;
 mod globals;
 mod hover;
+mod import_types;
 mod namespaces;
 mod navigation;
 mod parallel;

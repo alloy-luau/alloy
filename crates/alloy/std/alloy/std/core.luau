@@ -3523,6 +3523,58 @@ function alloy.shuffle<T>(t: { T }, seed: number?)
 	end
 end
 
+--- The bytes of a base64 text, for an import with `type = "bytes"`.
+--- The engine decodes where it has `EncodingService`. The loop is for
+--- a VM with no engine, such as a test runner.
+function alloy.from_base64(text: string): buffer
+	local found, service = pcall(function()
+		return (game :: any):GetService("EncodingService")
+	end)
+	if found and service then
+		local decoded, bytes = pcall(service.Base64Decode, service, buffer.fromstring(text))
+		if decoded then
+			return bytes
+		end
+	end
+	local function digit(c: number): number
+		if c >= 65 and c <= 90 then
+			return c - 65
+		elseif c >= 97 and c <= 122 then
+			return c - 71
+		elseif c >= 48 and c <= 57 then
+			return c + 4
+		elseif c == 43 then
+			return 62
+		elseif c == 47 then
+			return 63
+		end
+		-- `=` pads the last group, and its bits stay out of the size.
+		return 0
+	end
+	local len = #text
+	local pad = 0
+	if len > 0 and string.byte(text, len) == 61 then
+		pad += 1
+	end
+	if len > 1 and string.byte(text, len - 1) == 61 then
+		pad += 1
+	end
+	local size = len // 4 * 3 - pad
+	local out = buffer.create(size)
+	local at = 0
+	for i = 1, len - 3, 4 do
+		local a, b, c, d = string.byte(text, i, i + 3)
+		local n = digit(a) * 262144 + digit(b) * 4096 + digit(c) * 64 + digit(d)
+		for shift = 0, 2 do
+			if at < size then
+				buffer.writeu8(out, at, n // 256 ^ (2 - shift) % 256)
+				at += 1
+			end
+		end
+	end
+	return out
+end
+
 -- The row of `TableStd` for a receiver and the name of the call: `lib`
 -- for a plain table with no property of that name, `own` for the rest.
 type function __table_kind(T: type, N: type)

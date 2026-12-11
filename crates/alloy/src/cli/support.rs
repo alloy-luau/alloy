@@ -380,10 +380,21 @@ fn data_problems(path: &Path, source: &str) -> Vec<alloy::Diagnostic> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
 
+    let typed = alloy_syntax::scan::typed_imports(source);
+
     for r in alloy::data::module_references(source) {
         let Some(format) = alloy::data::Format::of(&r.path) else {
             continue;
         };
+
+        // A clause that names another type reads the file as that
+        // type, and the compile reports what it cannot read.
+        if typed.iter().any(|t| {
+            t.start == r.start as usize
+                && t.ty.as_deref() != Some(alloy::data::Read::Data(format).name())
+        }) {
+            continue;
+        }
 
         if !(r.path.starts_with("./") || r.path.starts_with("../")) {
             continue;

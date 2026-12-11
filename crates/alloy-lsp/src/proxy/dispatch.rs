@@ -766,14 +766,23 @@ impl Server {
                             && !st.plain.contains_key(&uri)
                         {
                             match (kind, std::fs::read_to_string(&path)) {
-                                (3, _) | (_, Err(_)) => st.remove_mirror(&path),
+                                (3, _) => st.remove_mirror(&path),
+
+                                // A file that is no text: an import
+                                // may read its bytes.
+                                (_, Err(_)) => {
+                                    st.remove_mirror(&path);
+                                    st.mirror_typed(&path, None);
+                                }
 
                                 (_, Ok(text)) => {
                                     st.write_mirror(&path, &text);
                                 }
                             }
 
-                            if let Some(module) = data_module_of(&path) {
+                            if let Some(module) =
+                                data_module_of(&path).or_else(|| st.typed_module_of(&path))
+                            {
                                 modules.push(json!({ "uri": path_to_uri(&module), "type": kind }));
                                 data_changed.push(path);
                             }
@@ -1000,7 +1009,8 @@ impl Server {
                 // complete, before the rules about spaces and names that
                 // are being declared, and a bound name hovers as its field.
                 if let Some(id) = message.get("id").cloned()
-                    && self.pattern_answer(m, &uri, &message, &id)
+                    && (self.pattern_answer(m, &uri, &message, &id)
+                        || self.import_type_answer(m, &uri, &message, &id))
                 {
                     return true;
                 }
@@ -1311,6 +1321,13 @@ impl Server {
                 if m == "textDocument/definition"
                     && let Some(id) = message.get("id").cloned()
                     && self.pattern_answer(m, &uri, &message, &id)
+                {
+                    return true;
+                }
+
+                if m == "textDocument/definition"
+                    && let Some(id) = message.get("id").cloned()
+                    && self.import_type_answer(m, &uri, &message, &id)
                 {
                     return true;
                 }
@@ -2166,6 +2183,18 @@ impl Server {
                             // no type for it and prints its own marker.
                             text = text.replace("): *error-type*", ")");
                             text = text.replace("*error-type*", "unknown");
+
+                            // The bound name of an import that reads a
+                            // file by a type: the file goes under the
+                            // type the child gives.
+                            if st.flag_on(uri, &alloy::fflags::IMPORT_ATTRIBUTES_ANALYSIS)
+                                && let Some(note) = offset_of(&doc.source, line, character)
+                                    .and_then(|at| st.import_type_note(doc, at))
+                            {
+                                text.truncate(text.trim_end().len());
+                                text.push_str("\n\n");
+                                text.push_str(&note);
+                            }
 
                             // One grammar over a file: the Alloy fence
                             // highlights `const`, `async`, and `export`,

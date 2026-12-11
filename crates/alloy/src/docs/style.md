@@ -631,6 +631,18 @@ end
 print(Wallet.create(5), Wallet.made)
 ```
 
+Import a file that is no module with a `with` clause. `text` gives a `string`, `bytes` gives a `buffer`, and `json` and `toml` give a table. A `declare module` in a `.d.aly` adds a type of the project. The flags are `AlloyExperimentalImportAttributesSyntax` and `AlloyExperimentalImportAttributesAnalysis`. `alloy doc import-attributes` has the rules.
+
+```luau
+-- before
+local NOTES = "## 1.4\n- The shop sells pets.\n"
+```
+
+```alloy
+-- after
+import notes from "./NOTES.md" with { type = "text" }
+```
+
 **Std**
 
 `alloy doc std` lists the types of the std, and `alloy doc Array` lists the methods of one type. Look a method up before you write a loop that does the same work.

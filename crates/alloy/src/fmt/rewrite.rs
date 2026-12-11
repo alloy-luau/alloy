@@ -140,10 +140,14 @@ impl<'s> Formatter<'s> {
 
         while i < self.items.len() {
             // `import inline { a } from`: the list is no table call.
+            // The clause of an import and the pattern of a `declare
+            // module` follow a word, and neither is a call.
             if self.items[i].is_comment()
                 || !self.callee_before(i)
                 || self.in_luau_attr_list(i)
                 || self.is_import_list(i)
+                || self.is_with_clause(i)
+                || self.is_module_pattern(i)
             {
                 i += 1;
 
@@ -310,6 +314,41 @@ impl<'s> Formatter<'s> {
         false
     }
 
+    /// Whether the `{` at `i` opens the `with` clause of an import or
+    /// of a `declare module`: `"./notes.md" with {`.
+    pub(crate) fn is_with_clause(&self, i: usize) -> bool {
+        self.items[i].is("{")
+            && self.prev_code(i).is_some_and(|with| {
+                self.items[with].is("with")
+                    && self
+                        .prev_code(with)
+                        .is_some_and(|path| self.items[path].is_string())
+            })
+    }
+
+    /// Whether the `with` at `i` opens the clause of a `declare module`
+    /// that names a decoder: `with { type = "csv" } from "./csv"`. That
+    /// form has no body and no `end`.
+    pub(crate) fn names_a_decoder(&self, i: usize) -> bool {
+        self.next_code(i).is_some_and(|open| {
+            self.is_with_clause(open)
+                && self
+                    .next_code(self.matching(open))
+                    .is_some_and(|from| self.items[from].is("from"))
+        })
+    }
+
+    /// Whether the string at `i` is the pattern of a `declare module`.
+    fn is_module_pattern(&self, i: usize) -> bool {
+        self.items[i].is_string()
+            && self.prev_code(i).is_some_and(|module| {
+                self.items[module].is("module")
+                    && self
+                        .prev_code(module)
+                        .is_some_and(|declare| self.items[declare].is("declare"))
+            })
+    }
+
     /// The index of the closer of the opener at `i`.
     fn matching(&self, i: usize) -> usize {
         let mut depth = 0i32;
@@ -380,8 +419,9 @@ impl<'s> Formatter<'s> {
                 }
             }
 
+            // The path is the first string: a `with` clause holds one
+            // after it.
             let path = (start..j)
-                .rev()
                 .find(|k| self.items[*k].is_string())
                 .map(|k| self.items[k].text.trim_matches(['"', '\'']).to_string())
                 .unwrap_or_default();

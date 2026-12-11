@@ -714,6 +714,24 @@ fn target_for(
                 return Some(modules.join(under));
             }
         }
+
+        // A file an import reads by a `with` clause: the require names
+        // its stem, and the file has an extension of any kind.
+        let stem = under.file_name();
+
+        if config.fflags.on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX)
+            && input
+                .join(under)
+                .parent()
+                .and_then(|dir| std::fs::read_dir(dir).ok())
+                .is_some_and(|entries| {
+                    entries
+                        .flatten()
+                        .any(|e| e.path().file_stem() == stem && e.path().is_file())
+                })
+        {
+            return Some(modules.join(under));
+        }
     }
 
     Some(normal)
@@ -791,6 +809,12 @@ fn write_modules(
     // clones and serializes through its own derives in a test as well.
     let (shapes, wire_scopes) = crate::build::struct_shapes(&sources, &input, &aliases);
 
+    // The import types of the project, and the module of each file an
+    // import reads by one, which the pass over the data files leaves.
+    let input_abs = normalize(&std::path::absolute(root)?).join(&config.build.input);
+    let typed = EmitOptions::default().import_types_of(root, config, &aliases);
+    let typed_modules = std::sync::Mutex::new(std::collections::HashSet::new());
+
     // Each module compiles and writes on its own, so they run on every
     // core, under the run's `Reads` for the modules they import. On one
     // thread the 1070 modules of Strata took minutes.
@@ -833,7 +857,7 @@ fn write_modules(
             }),
             // A test reads the ship artifact alone.
             ship_only: true,
-            ..EmitOptions::default().imports(&source, path, &aliases)
+            ..typed.clone().imports(&source, path, &aliases)
         };
         let compiled = crate::compile_file(
             &source_rel.to_string_lossy(),
@@ -859,6 +883,57 @@ fn write_modules(
                 }
 
                 std::fs::write(target, text)?;
+
+                // The file of each import with a `with` clause, as the
+                // build writes it. The runtime sits beside the modules.
+                for r in &out.data_refs {
+                    let Some(ty) = &r.with else {
+                        continue;
+                    };
+                    let Some(file) = crate::import_types::file_of(&r.path, path, &aliases)
+                        .and_then(|file| std::path::absolute(file).ok())
+                        .map(|file| normalize(&file))
+                    else {
+                        continue;
+                    };
+                    let Ok(file_rel) = file.strip_prefix(&input_abs) else {
+                        continue;
+                    };
+                    let module = crate::build::Reading::of(
+                        &input_abs,
+                        &config.build.input,
+                        &typed.import_declarations,
+                        file_rel,
+                        ty,
+                    )
+                    .and_then(|reading| {
+                        reading.ship(
+                            &std::fs::read(&file).map_err(|e| e.to_string())?,
+                            &relative_require(file_rel, Path::new("alloy")),
+                        )
+                    });
+
+                    match module {
+                        Ok(module) => {
+                            let target = dir.join(file_rel).with_extension("luau");
+
+                            if let Some(parent) = target.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+
+                            std::fs::write(&target, module)?;
+
+                            if let Ok(mut typed) = typed_modules.lock() {
+                                typed.insert(target);
+                            }
+                        }
+
+                        // The compile reports the import where a
+                        // build does. A run of the module then fails
+                        // at its require.
+                        Err(_) => continue,
+                    }
+                }
 
                 Ok(None)
             }
@@ -894,6 +969,15 @@ fn write_modules(
         let rel = path.strip_prefix(&input).unwrap_or(&path);
 
         if crate::data::module_beside(&path).is_some() {
+            continue;
+        }
+
+        // An import that reads the file as another type wrote its
+        // module already.
+        if typed_modules
+            .lock()
+            .is_ok_and(|typed| typed.contains(&dir.join(rel).with_extension("luau")))
+        {
             continue;
         }
 
@@ -1081,7 +1165,9 @@ pub fn spec(
         std_globals: config.std.globals.clone(),
         target: config.target.clone(),
         extensions: extensions.to_vec(),
-        ..EmitOptions::default().imports(source, &root.join(source_rel), &aliases)
+        ..EmitOptions::default()
+            .import_types_of(root, config, &aliases)
+            .imports(source, &root.join(source_rel), &aliases)
     };
     let out = crate::compile_file(
         &source_rel.to_string_lossy(),

@@ -171,6 +171,22 @@ pub struct EmitOptions {
     /// The document of each `import inline` line, by its spec. See
     /// `crate::modules::import_inline_data`.
     pub import_inline_data: Vec<(String, Result<crate::data::Inline, String>)>,
+    /// The project root, for the path of a file that a `declare
+    /// module` pattern matches and a decoder takes.
+    pub project_root: Option<std::path::PathBuf>,
+    /// Every `declare module` of the project. See
+    /// `crate::import_types::project`.
+    pub import_declarations: std::sync::Arc<Vec<crate::import_types::Declared>>,
+    /// Each import with a `with` clause, by its spec and type. See
+    /// `crate::import_types::file_imports`.
+    pub file_imports: Vec<crate::import_types::FileImport>,
+    /// Each import with no clause whose path names a file that is no
+    /// module, with the type to write. See
+    /// `crate::import_types::non_modules`.
+    pub non_modules: Vec<(String, &'static str)>,
+    /// For a `.d.aly`: what is wrong with each `declare module`, by
+    /// the byte where the declaration starts.
+    pub declare_problems: Vec<(u32, String)>,
     /// The enums the imported modules declare, with their variants and
     /// payload counts. A `match` over an imported enum covers it.
     /// See `crate::modules::import_enums`.
@@ -560,6 +576,11 @@ impl Default for EmitOptions {
             import_types: Vec::new(),
             import_inline_types: Vec::new(),
             import_inline_data: Vec::new(),
+            project_root: None,
+            import_declarations: Default::default(),
+            file_imports: Vec::new(),
+            non_modules: Vec::new(),
+            declare_problems: Vec::new(),
             import_enums: Vec::new(),
             import_remotes: Vec::new(),
             import_messages: Vec::new(),

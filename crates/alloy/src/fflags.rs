@@ -91,6 +91,16 @@ pub const STATIC_MEMBERS_ANALYSIS: Flag = Flag {
     doc: "The types of a `static` field and what the editor says about a static. The checker reads the declared type of the field and reports a value that does not fit it. The editor keeps the statics of a type apart from the members of a value in a completion list, and a hover shows the word. With this flag off, a `static` field reads as `any`. It reads `AlloyExperimentalStaticMembersSyntax`, and does nothing without it.",
 };
 
+pub const IMPORT_ATTRIBUTES_SYNTAX: Flag = Flag {
+    name: "AlloyExperimentalImportAttributesSyntax",
+    doc: "An import names how to read its file: `import notes from \"./notes.md\" with { type = \"text\" }`. The built-in types are `text`, `bytes`, `json`, and `toml`. `import()` and `import inline` take the clause too, and a `declare module` in a `.d.aly` adds a type that a decoder module reads. An import of a file that is no module reports, and names the type to write.",
+};
+
+pub const IMPORT_ATTRIBUTES_ANALYSIS: Flag = Flag {
+    name: "AlloyExperimentalImportAttributesAnalysis",
+    doc: "The types of an import with a `with` clause: `string` for `text`, `buffer` for `bytes`, the return type of `load` for a declared type, and the type a `declare module` body gives a `json` or `toml` file. The editor completes, hovers, and jumps on the clause. With this flag off, such an import reads as `any`. It does nothing without `AlloyExperimentalImportAttributesSyntax`.",
+};
+
 /// Every flag this version of the compiler reads.
 pub const FLAGS: &[&Flag] = &[
     &NATIVE_IF_LOCAL,
@@ -102,6 +112,8 @@ pub const FLAGS: &[&Flag] = &[
     &CONDITIONAL_CONTRACTS_ANALYSIS,
     &STATIC_MEMBERS_SYNTAX,
     &STATIC_MEMBERS_ANALYSIS,
+    &IMPORT_ATTRIBUTES_SYNTAX,
+    &IMPORT_ATTRIBUTES_ANALYSIS,
 ];
 
 /// The value of one flag. An Alloy flag is `true` or `false`; a Luau

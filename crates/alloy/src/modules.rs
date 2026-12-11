@@ -268,7 +268,7 @@ fn remembered<T: Clone>(
 
 /// The text of one module: the editor's buffer where it holds one,
 /// else the file on disk.
-fn module_text(path: &Path) -> std::io::Result<String> {
+pub(crate) fn module_text(path: &Path) -> std::io::Result<String> {
     let held = open_sources()
         .read()
         .ok()
@@ -278,6 +278,21 @@ fn module_text(path: &Path) -> std::io::Result<String> {
         Some(text) => Ok(text),
 
         None => disk_text(path),
+    }
+}
+
+/// The bytes of a file an import type reads: the text of a buffer the
+/// editor holds, else the file on disk, which need not be text.
+pub(crate) fn file_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let held = open_sources()
+        .read()
+        .ok()
+        .and_then(|open| open.get(&normalize(path)).cloned());
+
+    match held {
+        Some(text) => Ok(text.into_bytes()),
+
+        None => std::fs::read(path),
     }
 }
 
@@ -3117,6 +3132,20 @@ impl crate::EmitOptions {
         self.import_types = import_types(source, from, aliases);
         self.import_inline_types = import_inline_types(source, from, aliases);
         self.import_inline_data = import_inline_data(source, from, aliases);
+        self.file_imports = crate::import_types::file_imports(
+            source,
+            from,
+            aliases,
+            self.project_root.as_deref(),
+            &self.import_declarations,
+        );
+        self.non_modules = crate::import_types::non_modules(source, from, aliases);
+        self.declare_problems = self
+            .import_declarations
+            .iter()
+            .filter(|d| d.file == crate::import_types::absolute(from))
+            .filter_map(|d| Some((d.start, d.problem.clone()?)))
+            .collect();
         self.import_enums = import_enums(source, from, aliases);
         self.import_remotes = import_remotes(source, from, aliases);
         self.import_messages = import_messages(source, from, aliases);
@@ -3205,13 +3234,43 @@ impl crate::EmitOptions {
             None => (Vec::new(), None),
         };
 
+        // The declarations of the project, read when the file uses
+        // one or holds one. A buffer of a `.d.aly` stands in for its
+        // file, so a report follows the text the editor holds.
+        // ponytail: this walks `[build] in` for each such compile; keep
+        // the list per project once a large project uses the feature.
+        let holds = from.to_string_lossy().ends_with(".d.aly") && source.contains("declare module");
+        let reads = !alloy_syntax::scan::typed_imports(source).is_empty()
+            || source.contains(".json")
+            || source.contains(".toml");
+        let (project_root, import_declarations) = match &config {
+            Some((root, c))
+                if (holds || reads)
+                    && (self.fflags.on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX)
+                        || c.fflags.on(&crate::fflags::IMPORT_ATTRIBUTES_SYNTAX)) =>
+            {
+                let root = normalize(&std::env::current_dir().unwrap_or_default().join(root));
+                let declared =
+                    crate::import_types::project(&root, c, &aliases, Some((&from, source)));
+
+                (Some(root), std::sync::Arc::new(declared))
+            }
+
+            _ => (None, Default::default()),
+        };
+
         Self {
             mount_requires,
             mount_side,
             std_globals: config.map(|(_, c)| c.std.globals).unwrap_or_default(),
             shapes,
             wire_scopes,
-            ..self.imports(source, &from, &aliases)
+            ..Self {
+                project_root,
+                import_declarations,
+                ..self
+            }
+            .imports(source, &from, &aliases)
         }
     }
 
@@ -4236,6 +4295,17 @@ pub fn import_problems(
         };
         let spec = text(node.path).trim_matches(['"', '\'']).to_string();
 
+        // An import with a `with` clause reads a file by its type, and
+        // the compile reports what is wrong with it. A data import
+        // whose clause names its own extension reads as with no clause.
+        if node.with.as_ref().is_some_and(|table| {
+            alloy_syntax::ast::import_type(table, source, toks).is_none_or(|ty| {
+                crate::import_types::own_module(&[], &spec, text(ty).trim_matches(['"', '\'']))
+            })
+        }) {
+            continue;
+        }
+
         // A `.json` or `.toml` import builds a module of its own; the
         // build reports what is wrong with one. A module of its stem
         // beside it builds the same `.luau`, and the build refuses that.
@@ -4672,10 +4742,27 @@ pub fn import_problems(
 }
 
 /// The quoted path of every `import ... from "..."` and `export ... from "..."`.
+/// An import with a `with` clause reads a file, not a module, so its
+/// path stays out.
 pub(crate) fn import_specs(source: &str) -> Vec<String> {
     alloy_syntax::scan::import_statements(source)
         .into_iter()
+        .filter(|s| !s.typed)
         .map(|s| s.spec)
+        .collect()
+}
+
+/// The path each import statement requires: the spec, and for an
+/// import with a `with` clause the spec without the extension of its
+/// file, which is the module the build writes.
+pub(crate) fn require_specs(source: &str) -> Vec<String> {
+    alloy_syntax::scan::import_statements(source)
+        .into_iter()
+        .map(|s| match s.typed {
+            true => crate::data::stem_spec(&s.spec).to_string(),
+
+            false => s.spec,
+        })
         .collect()
 }
 

@@ -29,8 +29,9 @@ pub struct Report {
     pub checks: Vec<crate::typecheck::CheckSource>,
     /// Plain `.luau` and `.lua` files copied from `in` to `out`.
     pub copied: Vec<PathBuf>,
-    /// The `.json` and `.toml` files a source names, written to `out`
-    /// as `.luau` modules; the paths are relative to `out`.
+    /// The `.json` and `.toml` files a source names, and each file an
+    /// import reads by a `with` clause, written to `out` as `.luau`
+    /// modules; the paths are relative to `out`.
     pub data: Vec<PathBuf>,
     /// The check artifacts of every project an import leads into, by
     /// absolute output path, for the checker's mirror.
@@ -567,11 +568,14 @@ fn run_inner(
     // struct another file declares.
     let module_aliases = crate::modules::aliases(root, &tree);
     let (shapes, wire_scopes) = struct_shapes(&sources, &input, &module_aliases);
+    // The import types the project declares, read once for the build.
     let base_options = EmitOptions {
         shapes,
         wire_scopes,
         ..base_options
-    };
+    }
+    .import_types_of(root, config, &module_aliases);
+    let import_declarations = base_options.import_declarations.clone();
 
     // A data file builds beside the modules; one that would build to
     // the same `.luau` as a source or a plain file is a diagnostic.
@@ -590,6 +594,12 @@ fn run_inner(
         owners: HashMap::new(),
         done: HashMap::new(),
         aliases,
+        declared: import_declarations,
+        typed: config.fflags.on(&crate::fflags::IMPORT_ATTRIBUTES_ANALYSIS),
+        read_as: HashMap::new(),
+        tree: &tree,
+        std_require: emit.std_require.clone(),
+        checks: Vec::new(),
     };
 
     let shown = |p: &Path| build.input.join(p).to_string_lossy().replace('\\', "/");
@@ -1069,15 +1079,34 @@ fn run_inner(
         // output; a problem with one is a diagnostic on the literal.
         let mut data_diagnostics = Vec::new();
 
+        let mut typed_modules = Vec::new();
+
         for r in &compiled.data_refs {
+            let line = crate::directives::line_of(&source, r.start as usize);
+
             // A data file of another project went with the imports.
-            if outside.data.contains(&r.path) {
+            // An import the compile reported on has no module to write.
+            if outside.data.contains(&r.path)
+                || (r.with.is_some()
+                    && compiled
+                        .diagnostics
+                        .iter()
+                        .any(|d| crate::directives::line_of(&source, d.start as usize) == line))
+            {
                 continue;
             }
 
-            match data_files.module(&r.path, &rel, &source_rel, write) {
+            let line = line + 1;
+
+            match data_files.module(r, &rel, &source_rel, line, write) {
                 Ok(out_rel) => {
                     expected.insert(out.join(&out_rel));
+
+                    // A module the checker reads under a type of its
+                    // own: a report on it goes on this import.
+                    if data_files.checks.iter().any(|(m, _)| *m == out_rel) {
+                        typed_modules.push((out_rel.clone(), r.start));
+                    }
 
                     if !report.data.contains(&out_rel) {
                         report.data.push(out_rel);
@@ -1126,6 +1155,7 @@ fn run_inner(
                 error_lines,
                 parsed_clean: compiled.parsed_clean,
                 expected_hits: compiled.expected_hits.clone(),
+                typed_modules,
             });
         }
 
@@ -1247,6 +1277,13 @@ fn run_inner(
 
     report.lints.extend(circular_imports(&imports));
     report.dep_artifacts = deps.artifacts.clone();
+    // The module of each file an import reads by its type, as the
+    // checker reads it, at the place the build writes it.
+    report.dep_artifacts.extend(
+        std::mem::take(&mut data_files.checks)
+            .into_iter()
+            .map(|(out_rel, text)| (absolute(&out).join(out_rel), text)),
+    );
 
     // The run that started the build reports every dependency it wrote.
     if deps.stack.len() == 1 {
@@ -1569,7 +1606,13 @@ impl Deps {
             let aliased = !(spec.starts_with("./") || spec.starts_with("../"));
             let format = crate::data::Format::of(spec);
 
-            if (aliased && format.is_some()) || out.rewrites.iter().any(|(s, _)| s == key) {
+            // A file an import reads by a `with` clause stays under
+            // `in`, and the data files of the build report one that
+            // does not.
+            if r.with.is_some()
+                || (aliased && format.is_some())
+                || out.rewrites.iter().any(|(s, _)| s == key)
+            {
                 continue;
             }
 
@@ -1943,7 +1986,81 @@ fn relative(from: &Path, to: &Path) -> String {
 
 /// The data files of one build: each converts once, and every source
 /// that names it gets the same answer.
-struct DataFiles {
+/// How a file under `[build] in` reads as a type.
+pub(crate) struct Reading {
+    read: crate::data::Read,
+    /// The decoder by its path from the file, as a source writes a
+    /// relative import.
+    require: Option<String>,
+    /// The path of the file from the root, which a decoder takes.
+    shown: String,
+    /// The body of the declaration that types a document.
+    members: Vec<(String, String)>,
+}
+
+impl Reading {
+    /// `input` and `input_rel` are `[build] in`, absolute and as
+    /// written, and `rel` is the file under it. The message goes on
+    /// after the name of the file.
+    pub(crate) fn of(
+        input: &Path,
+        input_rel: &Path,
+        declared: &[crate::import_types::Declared],
+        rel: &Path,
+        ty: &str,
+    ) -> Result<Self, String> {
+        let shown = input_rel.join(rel).to_string_lossy().replace('\\', "/");
+        let found = crate::import_types::pick(declared, &shown, ty);
+        let decoder = found.and_then(|d| d.decoder.as_ref());
+        let Some(read) = decoder.map(|d| d.read).or(crate::data::Read::of(ty)) else {
+            return Err(format!(" has no import type \"{ty}\""));
+        };
+        let require = match decoder {
+            Some(d) => {
+                let module = d.module.as_deref().unwrap_or(Path::new(""));
+                let Ok(module) = module.strip_prefix(crate::import_types::absolute(input)) else {
+                    return Err(format!(
+                        " takes the decoder \"{}\", which lies outside [build] in",
+                        d.spec
+                    ));
+                };
+                let module = match is_init(module) {
+                    true => module.parent().unwrap_or(module).to_path_buf(),
+
+                    false => module.with_extension(""),
+                };
+
+                Some(relative_require(rel, &module))
+            }
+
+            None => None,
+        };
+
+        Ok(Self {
+            read,
+            require,
+            shown,
+            members: found.map(|d| d.members.clone()).unwrap_or_default(),
+        })
+    }
+
+    fn decode(&self) -> Option<crate::import_types::Decode<'_>> {
+        self.require
+            .as_deref()
+            .map(|require| crate::import_types::Decode {
+                require,
+                path: &self.shown,
+            })
+    }
+
+    /// The module that ships. `std_require` is the path of the runtime
+    /// from the module.
+    pub(crate) fn ship(&self, bytes: &[u8], std_require: &str) -> Result<String, String> {
+        crate::import_types::ship_module(bytes, self.read, self.decode(), std_require)
+    }
+}
+
+struct DataFiles<'a> {
     /// `[build] in`, absolute and as written, for reads and messages.
     input: PathBuf,
     input_rel: PathBuf,
@@ -1957,6 +2074,21 @@ struct DataFiles {
     /// Alias to the folder it names, absolute, from the Luau
     /// configuration of the root.
     aliases: Vec<(String, PathBuf)>,
+    /// The import types the project declares.
+    declared: std::sync::Arc<Vec<crate::import_types::Declared>>,
+    /// Whether the check module of a document carries the type its
+    /// declaration gives: the analysis flag of import attributes.
+    typed: bool,
+    /// The type each file is read as, relative to `in`, with the
+    /// source and the line of the first import that reads it.
+    read_as: HashMap<PathBuf, (String, String)>,
+    /// The tree and `[emit] std_require`, for the requires a module of
+    /// bytes or of a decoder writes.
+    tree: &'a crate::project::Tree,
+    std_require: Option<String>,
+    /// The module the checker reads where it differs from the module
+    /// that ships, by output path.
+    checks: Vec<(PathBuf, String)>,
 }
 
 /// A path with `.` and `..` folded, no file system access.
@@ -1978,18 +2110,29 @@ fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
-impl DataFiles {
+impl DataFiles<'_> {
     /// The output module for a data spec named from a source, or the
-    /// message for the import.
+    /// message for the import. `line` is the line of the import in the
+    /// source at `from`.
     fn module(
         &mut self,
-        spec: &str,
+        r: &crate::ImportRef,
         from: &Path,
         source_rel: &Path,
+        line: usize,
         write: bool,
     ) -> Result<PathBuf, String> {
-        let Some(format) = crate::data::Format::of(spec) else {
-            return Err(format!("data file \"{spec}\" is neither .json nor .toml"));
+        let spec = r.path.as_str();
+        // The type the file is read as: the one the clause names, else
+        // the one the extension stands for.
+        let ty = match (&r.with, crate::data::Format::of(spec)) {
+            (Some(ty), _) => ty.clone(),
+
+            (None, Some(format)) => crate::data::Read::Data(format).name().to_string(),
+
+            (None, None) => {
+                return Err(format!("data file \"{spec}\" is neither .json nor .toml"));
+            }
         };
 
         // `@alias/x.json` resolves through `.config.luau` or `.luaurc`;
@@ -2028,21 +2171,68 @@ impl DataFiles {
             rel
         };
 
+        // A file builds to one module, so two imports read it as one
+        // type.
+        let here = format!("{}:{line}", from.to_string_lossy().replace('\\', "/"));
+
+        match self.read_as.get(&rel) {
+            Some((held, place)) if *held != ty => {
+                return Err(format!(
+                    "{} is read as {held} by {place} and as {ty} here; a file builds to one module",
+                    rel.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+
+            Some(_) => {}
+
+            None => {
+                self.read_as.insert(rel.clone(), (ty.clone(), here));
+            }
+        }
+
         if let Some(done) = self.done.get(&rel) {
             return done.clone();
         }
 
-        let result = self.convert(&rel, spec, format, source_rel, write);
+        let result = self.convert(&rel, spec, &ty, source_rel, write);
         self.done.insert(rel, result.clone());
 
         result
+    }
+
+    /// The module of a file as its type reads it, for the output and
+    /// for the checker. The message goes on after the name of the file.
+    fn modules(&self, rel: &Path, ty: &str, bytes: &[u8]) -> Result<(String, String), String> {
+        let name = self.input_rel.join(rel);
+        let reading = Reading::of(&self.input, &self.input_rel, &self.declared, rel, ty)?;
+        // The runtime by its place in the tree, else by its path from
+        // the module, as a source requires it.
+        let std_require = self
+            .std_require
+            .clone()
+            .or_else(|| crate::project::std_require_for(self.tree, &name))
+            .unwrap_or_else(|| relative_require(rel, Path::new("alloy")));
+        let ship = reading.ship(bytes, &std_require)?;
+        let members = match self.typed {
+            true => &reading.members[..],
+
+            false => &[],
+        };
+        let check =
+            crate::import_types::check_module(bytes, reading.read, reading.decode(), members)?;
+
+        // A decoder in another mount goes by its place in the tree.
+        Ok((
+            crate::project::rewrite_requires(self.tree, &name, &ship),
+            check,
+        ))
     }
 
     fn convert(
         &mut self,
         rel: &Path,
         spec: &str,
-        format: crate::data::Format,
+        ty: &str,
         source_rel: &Path,
         write: bool,
     ) -> Result<PathBuf, String> {
@@ -2066,16 +2256,32 @@ impl DataFiles {
             ));
         }
 
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("data file {}: {e}", shown(rel)))?;
-        let luau = crate::data::convert(&text, format).map_err(|e| {
-            format!(
-                "data file {} does not parse as {}: {e}",
-                shown(rel),
-                format.name()
-            )
+        let bytes = std::fs::read(&path).map_err(|e| format!("data file {}: {e}", shown(rel)))?;
+        // A document names itself by its path, as before. Any other
+        // file names itself as the import type reports it.
+        let (luau, check) = self.modules(rel, ty, &bytes).map_err(|e| {
+            match matches!(crate::data::Read::of(ty), Some(crate::data::Read::Data(_))) {
+                true => format!("data file {}{e}", shown(rel)),
+
+                false => format!(
+                    "{}{e}",
+                    rel.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            }
         })?;
         self.owners.insert(out_rel.clone(), rel.to_path_buf());
+
+        // The type check converts each `.json` and `.toml` file itself.
+        // Every other module goes to it from here: the file read as
+        // another type, and the document a declaration types.
+        let plain = matches!(
+            (crate::data::Read::of(ty), crate::data::Format::of_path(rel)),
+            (Some(crate::data::Read::Data(a)), Some(b)) if a == b
+        );
+
+        if !plain || check != luau {
+            self.checks.push((out_rel.clone(), check));
+        }
 
         if write {
             let target = self.out.join(&out_rel);
@@ -2608,6 +2814,7 @@ mod tests {
             end: 1,
             path: path.to_string(),
             runs: true,
+            with: None,
         };
         let imports = vec![
             (PathBuf::from("a.aly"), vec![im("./b")]),

@@ -122,6 +122,13 @@ pub(crate) struct State {
     /// Each file of each runtime the server wrote, one runtime per
     /// project input.
     pub(crate) runtimes: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    /// Each file an import reads by a type, by real path: the import,
+    /// and whether a declared body types the document. The mirror holds
+    /// the module of each one.
+    pub(crate) typed_files:
+        std::cell::RefCell<HashMap<PathBuf, (alloy::import_types::FileImport, bool)>>,
+    /// The extensions of those files the editor reports changes of.
+    pub(crate) typed_watch: std::cell::RefCell<HashSet<String>>,
     /// The child's settings, answered on `workspace/configuration`.
     pub(crate) settings: Value,
     /// The proxy's own editor options, from the same settings object.

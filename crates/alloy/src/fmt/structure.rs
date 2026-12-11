@@ -375,7 +375,9 @@ pub fn structure(src: &str, toks: &[Tok]) -> Structure {
                         && f.kind == Kind::MatchHead
                     {
                         f.kind = Kind::Match;
-                    } else if line_has_before(src, toks, i, "declare") {
+                    } else if line_has_before(src, toks, i, "declare")
+                        && !names_a_decoder(src, toks, i)
+                    {
                         push(&mut stack, Kind::Block, 1, &mut opens, &mut closes);
                     }
                 }
@@ -482,6 +484,18 @@ pub fn structure(src: &str, toks: &[Tok]) -> Structure {
         lines,
         value_arm,
     }
+}
+
+/// Whether the `with` at `i` opens the clause of a `declare module`
+/// that names a decoder: `with { type = "csv" } from "./csv"`. That
+/// form has no body and no `end`. The clause holds no table of its own.
+fn names_a_decoder(src: &str, toks: &[Tok], i: usize) -> bool {
+    let text = |j: usize| toks.get(j).map_or("", |t| t.text(src));
+
+    text(i + 1) == "{"
+        && (i + 2..toks.len())
+            .find(|&j| text(j) == "}")
+            .is_some_and(|close| text(close + 1) == "from")
 }
 
 /// A `function` line with no body: a `declare function`, a method of a

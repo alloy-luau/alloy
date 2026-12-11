@@ -1905,6 +1905,12 @@ fn declared_name(text: &str) -> Option<&str> {
             continue;
         }
 
+        // `declare module "*.csv"` declares an import type, and binds
+        // no name a hover can find.
+        if word == "module" && first.contains("module \"") {
+            return None;
+        }
+
         return Some(word);
     }
 

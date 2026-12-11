@@ -23,7 +23,7 @@ Commands:
   fmt [paths]     Format the sources in place
   test [file]     Write a lest spec per source with a @test; --run runs it
   doc [topic]     Explain a keyword, an operator, a lint, an article
-  init            Write alloy.toml and one Luau config (.config.luau)
+  init            Start a game, a plugin, a package, or a portable project
   migrate         Rewrite alloy.toml as .config.aly
   ingot           Scaffold, inspect, or run an extension
   mcp             Serve the docs to a coding agent over MCP
@@ -89,36 +89,61 @@ Options of run:
 pub const INIT_TEXT: &str = "\
 Usage: alloy init [options]
 
-Writes alloy.toml and one Luau configuration in the current folder. A
-folder with neither .config.luau nor .luaurc gets a .config.luau with
-strict mode and the @alloy alias; a folder that has one keeps it and
-gains only the mode and the alias it lacks. An existing alloy.toml is
-never overwritten.
+Starts a project in the current folder: alloy.toml, one Luau
+configuration, and the first files of the type you pick. An existing
+alloy.toml is never overwritten, and a file that is already there stays
+as it is.
 
-`alloy init` in a terminal opens the wizard. Its first question offers
-the recommended setup: a game, ember, lest, the temper preset, strict
-mode, and an AGENTS.md. Answer no and it asks seven questions, each one
-already on the recommended answer: the kind of project, its name, the
-package manager, the test runner, the style preset, the language mode,
-and the agent guide. It writes nothing until every question is
-answered, and ctrl-c leaves the folder as it was.
+Types:
+  game       src/client, src/server, and src/shared, with a [mount] entry
+             and a first source for each. The default
+  plugin     A Roblox Studio plugin: src/main.server.aly, and a
+             default.project.json that mounts the build as the plugin
+  package    A library that other projects install: src/index.aly, and
+             an ember.toml that declares the package
+  portable   A project that runs off Roblox: src/main.aly, and
+             [target] platform set to lune, lute, or luau
+
+`alloy init` in a terminal opens the wizard. It asks the type, the
+runtime of a portable project, and the name. One confirm then offers the
+recommended setup for the rest: ember, lest, the temper preset, strict
+mode, and an AGENTS.md. Answer no and it asks those five, each one
+already on the recommended answer. It writes nothing until every
+question is answered, and ctrl-c leaves the folder as it was.
+
+Each question has a flag. A question with a flag is not asked, and
+`--yes` takes the recommended answer for every other one. With no
+terminal, one answer flag is enough: `alloy init --type package --name
+acme/gears` asks nothing.
+
+A script, a pipe and a CI job have no terminal to answer with. With no
+flag they get the plain path, exactly as before: alloy.toml and the
+Luau configuration, and no other file. A folder with neither
+.config.luau nor .luaurc gets a .config.luau with strict mode and the
+@alloy alias; a folder that has one keeps it and gains only the mode and
+the alias it lacks. `--interactive` on a pipe reads one line per answer:
+a number of the list, a name, or an empty line for the default.
+
+Options:
+  --type <type>         game, plugin, package, or portable
+  --platform <runtime>  lune, lute, or luau; makes a portable project
+  --name <name>         [project] name; the default is the folder name.
+                        scope/name also sets the scope of a package
+  --manager <name>      ember, pesde, wally, or none
+  --runner <name>       lest or none
+  --preset <name>       anneal, temper, forge, or a preset file
+  --mode <mode>         strict or nonstrict
+  --guide <name>        agents, claude, both, or none
+  -y, --yes             Ask nothing; take the recommended answer for
+                        each question with no flag
+  -i, --interactive     Open the wizard, even with no terminal
+  -n, --non-interactive Ask nothing. With no answer flag it takes the
+                        plain path, and it wins over --yes and -i
 
 The agent guide explains Alloy to a coding agent: the layout, the
 commands, the rules of `alloy doc style`, and `alloy mcp`. The wizard
 writes it as AGENTS.md, CLAUDE.md, both, or neither, and never
 overwrites a guide that is already there.
-
-A script, a pipe and a CI job have no terminal to answer with, so they
-get the plain path and the two bare files, exactly as before. Pass
-`--non-interactive` to say so on purpose.
-
-`--yes` writes the recommended setup with no prompt, for a bootstrap
-script that wants the scaffold and not the two bare files.
-
-Options:
-  -i, --interactive     Open the wizard, even with color off
-  -y, --yes             Write the recommended setup; asks nothing
-  --non-interactive     Force the plain path; wins over both of the above
 
 The wizard lists three style presets, anneal, temper, and forge, plus
 every preset file in ~/.alloy/presets and .alloy/presets. A preset is a

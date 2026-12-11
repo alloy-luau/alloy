@@ -1,43 +1,181 @@
-//! `alloy init`: scaffolds `alloy.toml` and a Luau configuration.
+//! `alloy init`: scaffolds `alloy.toml`, a Luau configuration, and the
+//! first files of a game, a plugin, a package, or a portable project.
 //!
 //! The command opens the wizard when a terminal runs it. A script, a
 //! pipe and a CI job have no terminal, so they get the plain path and
-//! read the same behaviour they read today. `--yes` writes the
-//! recommended setup with no prompt, and `--non-interactive` forces the
-//! plain path over both.
+//! read the same behaviour they read before the wizard. Each question
+//! has a flag, and a flag is an answer: `--type package` with no
+//! terminal writes a package and asks nothing. `--yes` asks nothing on a
+//! terminal too.
 
-use std::io::IsTerminal;
+use std::fmt::Display;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 use alloy::config;
 
-use crate::cli::init_plan::{Answers, Guide, Kind, Manager, Runner, plan, presets};
+use crate::cli::init_plan::{
+    Answers, Guide, Kind, Manager, Preset, Runner, Runtime, key, named, plan, presets,
+};
 use crate::fail;
 use crate::ui::{self, Painter};
 
-/// The paths of `alloy init`. `--non-interactive` is the strongest: it
-/// always writes today's two files, so a script that passes it reads
-/// one thing whatever else is on the line. With no flag the wizard runs
-/// where a terminal can answer it, and the plain path runs where none
-/// can, so a pipe or a CI job never waits for an answer.
+/// The paths of `alloy init`. A run that asks nothing and has no answer
+/// flag writes the two plain files. A script that ran `alloy init`
+/// before the wizard reads the same thing. `--non-interactive` forces
+/// that over `--yes` and `--interactive`. An answer flag or `--yes`
+/// writes the project of the answers. The wizard runs where a terminal
+/// can answer it, or where `--interactive` asks for it.
 pub(crate) fn init(args: &[String]) -> ExitCode {
-    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let has = |long: &str, short: &str| args.iter().any(|a| a == long || a == short);
     let dir = Path::new(".");
+    let flags = match Flags::read(dir, args) {
+        Ok(flags) => flags,
 
-    if has("--non-interactive") || has("-n") {
+        Err(e) => {
+            fail(&e);
+
+            return ExitCode::FAILURE;
+        }
+    };
+    let quiet = has("--non-interactive", "-n");
+    let terminal = std::io::stdin().is_terminal();
+    let wizard = !quiet && (has("--interactive", "-i") || terminal);
+
+    if quiet && !flags.any() {
         return init_at(dir);
     }
 
-    if has("--yes") || has("-y") {
-        return recommended_init(dir);
+    if quiet || has("--yes", "-y") || (!wizard && flags.any()) {
+        return recommended_init(dir, flags);
     }
 
-    if has("--interactive") || has("-i") || std::io::stdin().is_terminal() {
-        return wizard_init(dir);
+    if wizard {
+        return wizard_init(dir, flags, terminal);
     }
 
     init_at(dir)
+}
+
+/// The answers the command line gives. A question with an answer here
+/// is not asked.
+#[derive(Default)]
+struct Flags {
+    kind: Option<Kind>,
+    runtime: Option<Runtime>,
+    name: Option<String>,
+    manager: Option<Manager>,
+    runner: Option<Runner>,
+    preset: Option<Preset>,
+    strict: Option<bool>,
+    guide: Option<Guide>,
+}
+
+const MANAGERS: [Manager; 4] = [
+    Manager::Ember,
+    Manager::Pesde,
+    Manager::Wally,
+    Manager::None,
+];
+const RUNNERS: [Runner; 2] = [Runner::Lest, Runner::None];
+const GUIDES: [Guide; 4] = [Guide::Agents, Guide::Claude, Guide::Both, Guide::None];
+const MODES: [&str; 2] = ["strict", "nonstrict"];
+
+/// The value of `flag`, when the line has the flag.
+fn value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
+    let Some(at) = args.iter().position(|a| a == flag) else {
+        return Ok(None);
+    };
+
+    match args.get(at + 1) {
+        Some(value) if !value.starts_with('-') => Ok(Some(value)),
+
+        _ => Err(format!("`{flag}` takes a value")),
+    }
+}
+
+/// The option that the value of `flag` names.
+fn choice<T: Display + Clone>(
+    args: &[String],
+    flag: &str,
+    options: &[T],
+) -> Result<Option<T>, String> {
+    let Some(word) = value(args, flag)? else {
+        return Ok(None);
+    };
+
+    match named(options, word) {
+        Some(option) => Ok(Some(option.clone())),
+
+        None => Err(format!(
+            "`{flag} {word}` is not a choice; `{flag}` takes {}",
+            options.iter().map(key).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+impl Flags {
+    fn read(dir: &Path, args: &[String]) -> Result<Self, String> {
+        let runtime = choice(args, "--platform", &Runtime::ALL)?;
+        let kind = choice(args, "--type", &Kind::ALL)?;
+
+        // A platform is the answer of a portable project alone.
+        let kind = match (kind, runtime) {
+            (Some(Kind::Portable) | None, Some(_)) => Some(Kind::Portable),
+
+            (Some(_), Some(_)) => {
+                return Err("`--platform` goes with `--type portable` alone".to_string());
+            }
+
+            (kind, None) => kind,
+        };
+
+        Ok(Self {
+            kind,
+            runtime,
+            name: value(args, "--name")?.map(str::to_string),
+            manager: choice(args, "--manager", &MANAGERS)?,
+            runner: choice(args, "--runner", &RUNNERS)?,
+            preset: choice(args, "--preset", &presets(dir))?,
+            strict: choice(args, "--mode", &MODES)?.map(|mode| mode == "strict"),
+            guide: choice(args, "--guide", &GUIDES)?,
+        })
+    }
+
+    fn any(&self) -> bool {
+        self.kind.is_some()
+            || self.name.is_some()
+            || self.manager.is_some()
+            || self.runner.is_some()
+            || self.preset.is_some()
+            || self.strict.is_some()
+            || self.guide.is_some()
+    }
+
+    /// Whether a flag answers each question after the name.
+    fn all_of_the_rest(&self) -> bool {
+        self.manager.is_some()
+            && self.runner.is_some()
+            && self.preset.is_some()
+            && self.strict.is_some()
+            && self.guide.is_some()
+    }
+
+    /// The recommended setup, with each answer the line gives.
+    fn over(self, mut a: Answers) -> Answers {
+        a.kind = self.kind.unwrap_or(a.kind);
+        a.runtime = self.runtime.unwrap_or(a.runtime);
+        // `.` is this folder, as the wizard reads it.
+        a.name = self.name.filter(|name| name != ".").unwrap_or(a.name);
+        a.manager = self.manager.unwrap_or(a.manager);
+        a.runner = self.runner.unwrap_or(a.runner);
+        a.preset = self.preset.unwrap_or(a.preset);
+        a.strict = self.strict.unwrap_or(a.strict);
+        a.guide = self.guide.unwrap_or(a.guide);
+
+        a
+    }
 }
 
 /// The name the wizard offers for `[project] name`: the folder's own.
@@ -53,10 +191,11 @@ fn has_luau_config(dir: &Path) -> bool {
     dir.join(".config.luau").is_file() || dir.join(".luaurc").is_file()
 }
 
-/// `alloy init --yes`: the recommended setup with no prompt. It needs
-/// no terminal, so a bootstrap script reaches the same scaffold the
-/// wizard's first confirm writes.
-fn recommended_init(dir: &Path) -> ExitCode {
+/// `alloy init --yes`, or an answer flag with no terminal: the
+/// recommended setup with the answers of the line, and no prompt. It
+/// needs no terminal, so a bootstrap script reaches the same scaffold
+/// the wizard writes.
+fn recommended_init(dir: &Path, flags: Flags) -> ExitCode {
     let p = Painter::for_stdout();
     let path = dir.join(config::FILE_NAME);
 
@@ -66,7 +205,10 @@ fn recommended_init(dir: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let answers = Answers::recommended(&folder_name(dir), has_luau_config(dir));
+    let answers = flags.over(Answers::recommended(
+        &folder_name(dir),
+        has_luau_config(dir),
+    ));
 
     write_plan(dir, &answers, &p)
 }
@@ -204,14 +346,6 @@ fn init_luau_config(dir: &Path, p: &Painter) -> bool {
     }
 }
 
-/// The wizard needs a terminal to draw on and keys to read. With stdin
-/// on a pipe it does not open at all: a wizard in a script or in CI is
-/// a hang. Colour is not required, so `NO_COLOR` still gets the
-/// questions, in the plain style the `Painter` falls back to.
-fn can_prompt() -> bool {
-    std::io::stdin().is_terminal()
-}
-
 /// The prompt colors, the `Painter` palette rather than the crate's
 /// defaults: the marks of `ok`, `wrote`, `note`, and `fail`, and a bold
 /// question.
@@ -246,167 +380,307 @@ fn render_config() -> inquire::ui::RenderConfig<'static> {
     config
 }
 
-/// One prompt's answer. `None` is a cancel: esc, or ctrl-c, which the
-/// crossterm backend hands back rather than raising a signal, so the
-/// terminal is restored and the folder stays untouched.
-fn answered<T>(r: inquire::error::InquireResult<T>) -> Result<Option<T>, String> {
-    match r {
-        Ok(value) => Ok(Some(value)),
+/// Why the wizard stops before the last answer.
+enum Stop {
+    /// Esc, ctrl-c, or the end of a piped input. Nothing is written.
+    Cancelled,
+    Failed(String),
+}
 
-        Err(
-            inquire::InquireError::OperationCanceled | inquire::InquireError::OperationInterrupted,
-        ) => Ok(None),
+/// One answer of a terminal prompt. Ctrl-c is a cancel: the crossterm
+/// backend hands it back rather than raising a signal, so the terminal
+/// is restored and the folder stays untouched.
+fn answered<T>(r: inquire::error::InquireResult<T>) -> Result<T, Stop> {
+    r.map_err(|e| match e {
+        inquire::InquireError::OperationCanceled | inquire::InquireError::OperationInterrupted => {
+            Stop::Cancelled
+        }
 
-        Err(e) => Err(e.to_string()),
+        e => Stop::Failed(e.to_string()),
+    })
+}
+
+/// Where the wizard reads its answers. `None` is a terminal, which gets
+/// the `inquire` prompts. A pipe gets each question as plain lines and
+/// gives one line per answer. A script can then drive the wizard, and a
+/// test can read what it asks.
+type Piped<'a> = Option<&'a mut std::io::StdinLock<'static>>;
+
+/// Prints the label of a piped prompt, then reads the answer and
+/// prints it back, since a pipe shows no typing. An empty line takes
+/// the default. The end of the input is a cancel.
+fn piped_line(input: &mut impl BufRead, label: &str) -> Result<String, Stop> {
+    print!("  {label}: ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+
+    match input.read_line(&mut line) {
+        Ok(0) => {
+            println!();
+
+            Err(Stop::Cancelled)
+        }
+
+        Ok(_) => {
+            println!("{}", line.trim());
+
+            Ok(line.trim().to_string())
+        }
+
+        Err(e) => Err(Stop::Failed(e.to_string())),
     }
 }
 
-const KEYS: &str = "arrows to move, enter to pick, esc to cancel";
-
-/// The wizard. The first question offers the recommended setup, and
-/// `yes` there answers every other one. `no` opens the list below, each
-/// question already on the recommended answer, so `no` means "let me
-/// change some of it". `None` means the author cancelled, and nothing
-/// is written.
-fn ask(dir: &Path) -> Result<Option<Answers>, String> {
-    use inquire::{Confirm, Select, Text};
-
-    let folder = folder_name(dir);
-    let luau = has_luau_config(dir);
-
-    let Some(fast) = answered(
-        Confirm::new("Use the recommended setup?")
-            .with_default(true)
-            .with_help_message(
-                "a game, ember, lest, the `temper` preset, strict mode, and an AGENTS.md",
-            )
-            .prompt(),
-    )?
-    else {
-        return Ok(None);
+/// One choice from a list. The list starts on `options[start]`.
+fn select<T: Display + Clone>(
+    piped: Piped,
+    question: &str,
+    help: &str,
+    options: Vec<T>,
+    start: usize,
+) -> Result<T, Stop> {
+    let Some(input) = piped else {
+        return answered(
+            inquire::Select::new(question, options)
+                .with_starting_cursor(start)
+                .with_help_message(help)
+                .prompt(),
+        );
     };
 
-    if fast {
-        return Ok(Some(Answers::recommended(&folder, luau)));
+    println!("? {question} ({help})");
+
+    for (i, option) in options.iter().enumerate() {
+        println!("  {}. {option}", i + 1);
     }
 
-    // Every list below starts on the recommended answer, so enter alone
-    // walks the same setup the confirm writes.
-    let Some(kind) = answered(
-        Select::new("What is this project?", vec![Kind::Game, Kind::Package])
-            .with_help_message(KEYS)
-            .prompt(),
-    )?
-    else {
-        return Ok(None);
+    loop {
+        let word = piped_line(input, &format!("number or name [{}]", start + 1))?;
+        let picked = match word.parse::<usize>() {
+            _ if word.is_empty() => options.get(start),
+
+            Ok(n) => n.checked_sub(1).and_then(|i| options.get(i)),
+
+            Err(_) => named(&options, &word),
+        };
+
+        match picked {
+            Some(option) => return Ok(option.clone()),
+
+            None => println!(
+                "  `{word}` is not in the list; type a number from 1 to {}, or a name",
+                options.len()
+            ),
+        }
+    }
+}
+
+/// One yes or no.
+fn confirm(piped: Piped, question: &str, help: &str, default: bool) -> Result<bool, Stop> {
+    let Some(input) = piped else {
+        return answered(
+            inquire::Confirm::new(question)
+                .with_default(default)
+                .with_help_message(help)
+                .prompt(),
+        );
     };
 
-    let Some(name) = answered(
-        Text::new("Project name?")
-            .with_default(&folder)
-            .with_help_message(
-                "`[project] name`: the name in the project files Alloy writes. `.` is this folder",
-            )
-            .prompt(),
-    )?
-    else {
-        return Ok(None);
+    println!("? {question} ({help})");
+
+    loop {
+        let word = piped_line(input, if default { "y or n [y]" } else { "y or n [n]" })?;
+
+        match word.to_lowercase().as_str() {
+            "" => return Ok(default),
+
+            "y" | "yes" => return Ok(true),
+
+            "n" | "no" => return Ok(false),
+
+            _ => println!("  `{word}` is not an answer; type y or n"),
+        }
+    }
+}
+
+/// One line of text. An empty answer is the default.
+fn text(piped: Piped, question: &str, help: &str, default: &str) -> Result<String, Stop> {
+    let Some(input) = piped else {
+        return answered(
+            inquire::Text::new(question)
+                .with_default(default)
+                .with_help_message(help)
+                .prompt(),
+        );
+    };
+
+    println!("? {question} ({help})");
+    let word = piped_line(input, &format!("name [{default}]"))?;
+
+    Ok(if word.is_empty() {
+        default.to_string()
+    } else {
+        word
+    })
+}
+
+/// The wizard. It asks the type, the runtime of a portable project, and
+/// the name. One confirm then offers the recommended answer for every
+/// other question, and `no` there opens them, each one already on the
+/// recommended answer. A question that a flag answers is not asked.
+fn ask(dir: &Path, flags: Flags, mut piped: Piped) -> Result<Answers, Stop> {
+    let folder = folder_name(dir);
+    let mut a = Answers::recommended(&folder, has_luau_config(dir));
+    // Each answer below is on the screen, so the report repeats none.
+    a.recommended = false;
+
+    a.kind = match flags.kind {
+        Some(kind) => kind,
+
+        None => select(
+            piped.as_deref_mut(),
+            "What is this project?",
+            "the type sets the folders, the mounts, and the first sources",
+            Kind::ALL.to_vec(),
+            0,
+        )?,
+    };
+
+    if a.kind == Kind::Portable {
+        a.runtime = match flags.runtime {
+            Some(runtime) => runtime,
+
+            None => select(
+                piped.as_deref_mut(),
+                "Which runtime runs it?",
+                "`[target] platform`; the project gets no Roblox mounts and no Roblox types",
+                Runtime::ALL.to_vec(),
+                0,
+            )?,
+        };
+    }
+
+    let name = match &flags.name {
+        Some(name) => name.clone(),
+
+        None => text(
+            piped.as_deref_mut(),
+            "Project name?",
+            if a.kind == Kind::Package {
+                "`[project] name`. `scope/name` also sets the ember scope. `.` is this folder"
+            } else {
+                "`[project] name`: the name in the project files Alloy writes. `.` is this folder"
+            },
+            &folder,
+        )?,
     };
     // `.` is what a reader types for "this folder", the way every other
     // command reads it.
-    let name = if name.trim() == "." {
-        folder.clone()
-    } else {
-        name
-    };
-
-    let Some(manager) = answered(
-        Select::new(
-            "Package manager?",
-            vec![
-                Manager::Ember,
-                Manager::Pesde,
-                Manager::Wally,
-                Manager::None,
-            ],
-        )
-        .with_help_message("alloy runs none of them; it writes the manifest and names the command")
-        .prompt(),
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let Some(runner) = answered(
-        Select::new("Test runner?", vec![Runner::Lest, Runner::None])
-            .with_help_message("`[test] lest`; @test writes a spec either way")
-            .prompt(),
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let list = presets(dir);
-    // `temper` is the one preselected; it sits second in the built-in
-    // three, and a preset file of that name replaces it in place.
-    let start = list.iter().position(|p| p.name == "temper").unwrap_or(0);
-    let Some(preset) = answered(
-        Select::new("Style preset?", list)
-            .with_starting_cursor(start)
-            .with_help_message("sets the [fmt] and [lint] tables; `alloy doc init` lists them")
-            .prompt(),
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let Some(strict) = answered(
-        Confirm::new("Strict mode for every file?")
-            .with_default(true)
-            .with_help_message("`languagemode` in .config.luau; a port often wants nonstrict")
-            .prompt(),
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let Some(guide) = answered(
-        Select::new(
-            "Agent guide?",
-            vec![Guide::Agents, Guide::Claude, Guide::Both, Guide::None],
-        )
-        .with_help_message(
-            "a file that explains Alloy to a coding agent; a file already there stays as it is",
-        )
-        .prompt(),
-    )?
-    else {
-        return Ok(None);
-    };
-
-    let name = match name.trim() {
-        "" => folder,
+    a.name = match name.trim() {
+        "" | "." => folder,
 
         trimmed => trimmed.to_string(),
     };
 
-    Ok(Some(Answers {
-        kind,
-        name,
-        manager,
-        runner,
-        preset,
-        strict,
-        guide,
-        has_luau_config: luau,
-        recommended: false,
-    }))
+    let fast = flags.all_of_the_rest()
+        || confirm(
+            piped.as_deref_mut(),
+            "Use the recommended setup for the rest?",
+            "ember, lest, the `temper` preset, strict mode, and an AGENTS.md",
+            true,
+        )?;
+    let (manager, runner, preset, strict, guide) = (
+        flags.manager,
+        flags.runner,
+        flags.preset,
+        flags.strict,
+        flags.guide,
+    );
+
+    // A flag is an answer on either path. Every list below starts on
+    // the recommended answer, so enter alone walks the same setup the
+    // confirm writes.
+    a.manager = match manager {
+        Some(manager) => manager,
+
+        None if fast => a.manager,
+
+        None => select(
+            piped.as_deref_mut(),
+            "Package manager?",
+            "alloy runs none of them; it writes the manifest and names the command",
+            MANAGERS.to_vec(),
+            0,
+        )?,
+    };
+    a.runner = match runner {
+        Some(runner) => runner,
+
+        None if fast => a.runner,
+
+        None => select(
+            piped.as_deref_mut(),
+            "Test runner?",
+            "`[test] lest`; @test writes a spec either way",
+            RUNNERS.to_vec(),
+            0,
+        )?,
+    };
+    a.preset = match preset {
+        Some(preset) => preset,
+
+        None if fast => a.preset,
+
+        None => {
+            let list = presets(dir);
+            // `temper` is the one preselected; it sits second in the
+            // built-in three, and a preset file of that name replaces
+            // it in place.
+            let start = list.iter().position(|p| p.name == "temper").unwrap_or(0);
+
+            select(
+                piped.as_deref_mut(),
+                "Style preset?",
+                "sets the [fmt] and [lint] tables; `alloy doc init` lists them",
+                list,
+                start,
+            )?
+        }
+    };
+    a.strict = match strict {
+        Some(strict) => strict,
+
+        None if fast => a.strict,
+
+        None => confirm(
+            piped.as_deref_mut(),
+            "Strict mode for every file?",
+            "`languagemode` in .config.luau; a port often wants nonstrict",
+            true,
+        )?,
+    };
+    a.guide = match guide {
+        Some(guide) => guide,
+
+        None if fast => a.guide,
+
+        None => select(
+            piped,
+            "Agent guide?",
+            "a file that explains Alloy to a coding agent; a file already there stays as it is",
+            GUIDES.to_vec(),
+            0,
+        )?,
+    };
+
+    Ok(a)
 }
 
-/// `alloy init --interactive`: the questions, then the files. A folder
-/// that already has an `alloy.toml` is refused before the first
-/// question, so no answer is asked for nothing.
-fn wizard_init(dir: &Path) -> ExitCode {
+/// `alloy init` on a terminal, or `alloy init --interactive`: the
+/// questions, then the files. A folder that already has an `alloy.toml`
+/// is refused before the first question, so no answer is asked for
+/// nothing. With stdin on a pipe the answers come from its lines.
+fn wizard_init(dir: &Path, flags: Flags, terminal: bool) -> ExitCode {
     let p = Painter::for_stdout();
     let path = dir.join(config::FILE_NAME);
 
@@ -416,26 +690,22 @@ fn wizard_init(dir: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if !can_prompt() {
-        fail(
-            "the wizard needs a terminal to read; run `alloy init --non-interactive` for the plain path, or `alloy init --yes` for the recommended setup",
-        );
-
-        return ExitCode::FAILURE;
+    if terminal {
+        inquire::set_global_render_config(render_config());
     }
 
-    inquire::set_global_render_config(render_config());
+    let mut lines = (!terminal).then(|| std::io::stdin().lock());
 
-    let answers = match ask(dir) {
-        Ok(Some(answers)) => answers,
+    let answers = match ask(dir, flags, lines.as_mut()) {
+        Ok(answers) => answers,
 
-        Ok(None) => {
+        Err(Stop::Cancelled) => {
             println!("{}", p.note("cancelled; nothing written"));
 
             return ExitCode::FAILURE;
         }
 
-        Err(e) => {
+        Err(Stop::Failed(e)) => {
             fail(&e);
 
             return ExitCode::FAILURE;
@@ -662,7 +932,7 @@ mod tests {
     #[test]
     fn the_yes_flag_writes_the_recommended_setup() {
         let dir = temp("yes");
-        let _ = recommended_init(&dir);
+        let _ = recommended_init(&dir, Flags::default());
 
         let text = std::fs::read_to_string(dir.join("alloy.toml")).expect("alloy.toml");
         let config = config::Config::parse(&text, &dir.join("alloy.toml")).expect("the config");
@@ -681,7 +951,7 @@ mod tests {
 
         // A second run refuses, as the plain path does.
         let before = std::fs::read_to_string(dir.join("alloy.toml")).expect("alloy.toml");
-        let _ = recommended_init(&dir);
+        let _ = recommended_init(&dir, Flags::default());
         assert_eq!(
             std::fs::read_to_string(dir.join("alloy.toml")).expect("alloy.toml"),
             before
@@ -703,6 +973,7 @@ mod tests {
             .expect("forge");
         let answers = Answers {
             kind: Kind::Game,
+            runtime: Runtime::Lune,
             name: "starfall".to_string(),
             manager: Manager::Ember,
             runner: Runner::None,
@@ -738,6 +1009,61 @@ mod tests {
             std::fs::read_to_string(dir.join(".gitignore")).expect(".gitignore"),
             "mine\n"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each question has a flag, and a flag is an answer over the
+    /// recommended setup. A value that names no choice is an error, and
+    /// so is a platform for a type that runs on Roblox.
+    #[test]
+    fn a_flag_answers_its_question() {
+        let dir = temp("flags");
+        let args =
+            |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_string).collect() };
+
+        assert!(!Flags::read(&dir, &[]).expect("no flag").any());
+
+        let flags = Flags::read(
+            &dir,
+            &args(
+                "--type package --name acme/gears --manager none --runner none \
+                 --preset forge --mode nonstrict --guide claude",
+            ),
+        )
+        .expect("the flags");
+        assert!(flags.any() && flags.all_of_the_rest());
+
+        let a = flags.over(Answers::recommended("folder", false));
+        assert_eq!(a.kind, Kind::Package);
+        assert_eq!(a.name, "acme/gears");
+        assert_eq!(a.manager, Manager::None);
+        assert_eq!(a.runner, Runner::None);
+        assert_eq!(a.preset.name, "forge");
+        assert!(!a.strict);
+        assert_eq!(a.guide, Guide::Claude);
+
+        // A platform alone asks for a portable project.
+        let flags = Flags::read(&dir, &args("--platform luau")).expect("the flags");
+        assert_eq!(flags.kind, Some(Kind::Portable));
+        assert_eq!(flags.runtime, Some(Runtime::Luau));
+        assert!(!flags.all_of_the_rest());
+
+        // `.` names the folder.
+        let flags = Flags::read(&dir, &args("--name .")).expect("the flags");
+        assert_eq!(
+            flags.over(Answers::recommended("folder", false)).name,
+            "folder"
+        );
+
+        for line in [
+            "--type gmae",
+            "--type",
+            "--type game --platform lune",
+            "--name --yes",
+        ] {
+            assert!(Flags::read(&dir, &args(line)).is_err(), "{line}");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

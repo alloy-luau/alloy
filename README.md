@@ -48,9 +48,15 @@ local hp = workspace->Arena->Boss?.Humanoid?.Health ?? 0
 
 ```sh
 cargo install alloy-luau alloy-luau-lsp
-alloy init          # alloy.toml, .luaurc, .config.luau
+alloy init          # asks the type of the project, then writes it
 alloy build -W      # compile src into build, again on every change
 ```
+
+`alloy init` makes one of four types of project: a `game`, a Studio
+`plugin`, a `package`, or a `portable` project. A portable project runs
+on Lune, Lute, or plain Luau. Each question has a flag, so a script runs
+it with no prompt: `alloy init --type package --name acme/gears`.
+`alloy init --help` lists the types and the flags.
 
 A project may write its configuration in Alloy instead of TOML: a
 `.config.aly` that exports the same tables, and runs its code on load.
